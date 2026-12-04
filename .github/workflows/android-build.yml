@@ -66,23 +66,21 @@ jobs:
           gradle = next((p for p in candidates if p.exists()), None)
 
           if gradle is None:
-              raise SystemExit("Android app Gradle file not found")
+              raise SystemExit("Android Gradle file not found")
 
           content = gradle.read_text()
-
-          content, count1 = re.subn(
+          content, count = re.subn(
               r'compileSdkVersion\s+.*',
               'compileSdkVersion 36',
               content
           )
-
           content, count2 = re.subn(
               r'compileSdk\s*=\s*.*',
               'compileSdk = 36',
               content
           )
 
-          if count1 + count2 == 0:
+          if count + count2 == 0:
               content, count3 = re.subn(
                   r'compileSdk\s+.*',
                   'compileSdk 36',
@@ -91,14 +89,35 @@ jobs:
           else:
               count3 = 0
 
-          if count1 + count2 + count3 == 0:
-              raise SystemExit("Could not locate compileSdk setting")
+          if count + count2 + count3 == 0:
+              raise SystemExit("Could not update compileSdk")
 
           gradle.write_text(content)
-          print("Updated compileSdk to 36 in", gradle)
           PY
 
-      - name: Install dependencies
+      - name: Install Android NDK with retries
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses || true
+
+          for attempt in 1 2 3; do
+            echo "NDK installation attempt $attempt"
+
+            rm -rf "$ANDROID_HOME/ndk/28.2.13676358"
+
+            if sdkmanager --install "ndk;28.2.13676358"; then
+              echo "NDK installation successful"
+              exit 0
+            fi
+
+            echo "NDK download failed. Retrying..."
+            sleep 10
+          done
+
+          echo "NDK installation failed after 3 attempts"
+          exit 1
+
+      - name: Install Flutter dependencies
         working-directory: ${{ steps.extract.outputs.dir }}
         run: flutter pub get
 
