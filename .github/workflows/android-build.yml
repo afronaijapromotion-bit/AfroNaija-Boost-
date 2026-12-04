@@ -112,6 +112,57 @@ jobs:
         working-directory: ${{ steps.extract.outputs.dir }}
         run: flutter pub get
 
+        
+      - name: Fix Flutter plugin Android SDK versions
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import os
+
+          pub_cache = Path.home() / ".pub-cache" / "hosted" / "pub.dev"
+
+          if not pub_cache.exists():
+              raise SystemExit("Flutter package cache not found")
+
+          changed = []
+
+          for gradle in pub_cache.rglob("build.gradle*"):
+              if gradle.name not in ("build.gradle", "build.gradle.kts"):
+                  continue
+
+              if "android" not in gradle.parts:
+                  continue
+
+              content = gradle.read_text()
+              lines = content.splitlines()
+              updated = False
+
+              for i, line in enumerate(lines):
+                  match = re.match(
+                      r'^(\s*)(compileSdkVersion|compileSdk)(\s*=\s*|\s+).*',
+                      line
+                  )
+
+                  if match:
+                      indent, key, operator = match.groups()
+                      lines[i] = f"{indent}{key}{operator}36"
+                      updated = True
+
+              if updated:
+                  gradle.write_text("\n".join(lines) + "\n")
+                  changed.append(str(gradle))
+
+          print("Updated plugin Gradle files:")
+          for item in changed:
+              print(item)
+
+          if not changed:
+              raise SystemExit("No Flutter plugin Gradle files were updated")
+          PY
+
+
       - name: Build release APK
         working-directory: ${{ steps.extract.outputs.dir }}
         run: flutter build apk --release
