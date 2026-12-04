@@ -12,6 +12,9 @@ jobs:
     name: Build Android APK
     runs-on: ubuntu-latest
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,13 +24,19 @@ jobs:
         shell: bash
         run: |
           ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" -print -quit)
-          test -n "$ZIP_FILE" || { echo "Project ZIP not found"; exit 1; }
+          if [ -z "$ZIP_FILE" ]; then
+            echo "Project ZIP not found"
+            exit 1
+          fi
 
           mkdir -p "$RUNNER_TEMP/afronaija_source"
           unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/afronaija_source"
 
           PUBSPEC=$(find "$RUNNER_TEMP/afronaija_source" -type f -name pubspec.yaml -print -quit)
-          test -n "$PUBSPEC" || { echo "pubspec.yaml not found"; exit 1; }
+          if [ -z "$PUBSPEC" ]; then
+            echo "pubspec.yaml not found"
+            exit 1
+          fi
 
           PROJECT_DIR=$(dirname "$PUBSPEC")
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
@@ -38,8 +47,19 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Set up Android SDK tools
-        uses: android-actions/setup-android@v3
+      - name: Locate Android SDK manager
+        id: sdk
+        shell: bash
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Android SDK manager not found"
+            exit 1
+          fi
+
+          echo "manager=$SDKMANAGER" >> "$GITHUB_OUTPUT"
+          echo "Found SDK manager: $SDKMANAGER"
 
       - name: Generate Android project
         working-directory: ${{ steps.extract.outputs.dir }}
@@ -57,59 +77,56 @@ jobs:
               Path("android/app/build.gradle"),
               Path("android/app/build.gradle.kts")
           ]
+
           gradle = next((p for p in files if p.exists()), None)
+
           if gradle is None:
               raise SystemExit("Android Gradle file not found")
 
           content = gradle.read_text()
-          content, count = re.subn(
-              r'compileSdkVersion\s+.*',
-              'compileSdkVersion 36',
-              content
-          )
-          content, count2 = re.subn(
-              r'compileSdk\s*=\s*.*',
-              'compileSdk = 36',
-              content
-          )
-          if count + count2 == 0:
-              content, count3 = re.subn(
-                  r'compileSdk\s+.*',
-                  'compileSdk 36',
-                  content
-              )
-          else:
-              count3 = 0
 
-          if count + count2 + count3 == 0:
-              raise SystemExit("Could not set compileSdk to 36")
+          patterns = [
+              (r'compileSdkVersion\s+.*', 'compileSdkVersion 36'),
+              (r'compileSdk\s*=\s*.*', 'compileSdk = 36'),
+              (r'compileSdk\s+.*', 'compileSdk 36')
+          ]
+
+          for pattern, replacement in patterns:
+              content, count = re.subn(pattern, replacement, content, count=1)
+              if count:
+                  break
+
+          if not count:
+              raise SystemExit("Could not update compileSdk")
 
           gradle.write_text(content)
+          print("compileSdk set to 36")
           PY
 
-      - name: Install Android SDK and NDK
+      - name: Install required Android SDK packages
         shell: bash
         run: |
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "Android SDK manager was not installed"
-            exit 1
-          fi
+          SDKMANAGER="${{ steps.sdk.outputs.manager }}"
 
           yes | "$SDKMANAGER" --licenses || true
 
           for attempt in 1 2 3; do
-            echo "Android NDK installation attempt $attempt"
+            echo "SDK installation attempt $attempt"
 
-            if "$SDKMANAGER" --install "platforms;android-36" "ndk;28.2.13676358"; then
+            if "$SDKMANAGER" --install \
+              "platform-tools" \
+              "platforms;android-36" \
+              "build-tools;36.0.0" \
+              "ndk;28.2.13676358"; then
+              echo "Android SDK packages installed"
               exit 0
             fi
 
+            echo "Installation interrupted. Retrying..."
             sleep 15
           done
 
-          echo "Android SDK/NDK installation failed"
+          echo "Android SDK installation failed"
           exit 1
 
       - name: Install Flutter dependencies
