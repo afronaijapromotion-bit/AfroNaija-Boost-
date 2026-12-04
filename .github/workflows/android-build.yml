@@ -21,21 +21,13 @@ jobs:
         shell: bash
         run: |
           ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" -print -quit)
-
-          if [ -z "$ZIP_FILE" ]; then
-            echo "Project ZIP not found"
-            exit 1
-          fi
+          test -n "$ZIP_FILE" || { echo "Project ZIP not found"; exit 1; }
 
           mkdir -p "$RUNNER_TEMP/afronaija_source"
           unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/afronaija_source"
 
           PUBSPEC=$(find "$RUNNER_TEMP/afronaija_source" -type f -name pubspec.yaml -print -quit)
-
-          if [ -z "$PUBSPEC" ]; then
-            echo "pubspec.yaml not found"
-            exit 1
-          fi
+          test -n "$PUBSPEC" || { echo "pubspec.yaml not found"; exit 1; }
 
           PROJECT_DIR=$(dirname "$PUBSPEC")
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
@@ -46,11 +38,14 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Set up Android SDK tools
+        uses: android-actions/setup-android@v3
+
       - name: Generate Android project
         working-directory: ${{ steps.extract.outputs.dir }}
         run: flutter create --platforms=android .
 
-      - name: Set Android compile SDK to 36
+      - name: Configure Android SDK 36
         working-directory: ${{ steps.extract.outputs.dir }}
         shell: bash
         run: |
@@ -58,13 +53,11 @@ jobs:
           from pathlib import Path
           import re
 
-          candidates = [
+          files = [
               Path("android/app/build.gradle"),
               Path("android/app/build.gradle.kts")
           ]
-
-          gradle = next((p for p in candidates if p.exists()), None)
-
+          gradle = next((p for p in files if p.exists()), None)
           if gradle is None:
               raise SystemExit("Android Gradle file not found")
 
@@ -79,7 +72,6 @@ jobs:
               'compileSdk = 36',
               content
           )
-
           if count + count2 == 0:
               content, count3 = re.subn(
                   r'compileSdk\s+.*',
@@ -90,31 +82,34 @@ jobs:
               count3 = 0
 
           if count + count2 + count3 == 0:
-              raise SystemExit("Could not update compileSdk")
+              raise SystemExit("Could not set compileSdk to 36")
 
           gradle.write_text(content)
           PY
 
-      - name: Install Android NDK with retries
+      - name: Install Android SDK and NDK
         shell: bash
         run: |
-          yes | sdkmanager --licenses || true
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Android SDK manager was not installed"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses || true
 
           for attempt in 1 2 3; do
-            echo "NDK installation attempt $attempt"
+            echo "Android NDK installation attempt $attempt"
 
-            rm -rf "$ANDROID_HOME/ndk/28.2.13676358"
-
-            if sdkmanager --install "ndk;28.2.13676358"; then
-              echo "NDK installation successful"
+            if "$SDKMANAGER" --install "platforms;android-36" "ndk;28.2.13676358"; then
               exit 0
             fi
 
-            echo "NDK download failed. Retrying..."
-            sleep 10
+            sleep 15
           done
 
-          echo "NDK installation failed after 3 attempts"
+          echo "Android SDK/NDK installation failed"
           exit 1
 
       - name: Install Flutter dependencies
