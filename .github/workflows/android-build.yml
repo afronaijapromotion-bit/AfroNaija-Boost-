@@ -1,10 +1,205 @@
 
-      - name: Build release APK
+name: Build AfroNaija Boost Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    name: Build AfroNaija Boost APK
+    runs-on: ubuntu-latest
+
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract project ZIP
+        id: extract
+        shell: bash
+        run: |
+          ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" -print -quit)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: Project ZIP not found."
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/afronaija_source"
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/afronaija_source"
+
+          PUBSPEC=$(find "$RUNNER_TEMP/afronaija_source" -type f -name pubspec.yaml -print -quit)
+
+          if [ -z "$PUBSPEC" ]; then
+            echo "ERROR: pubspec.yaml not found."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PUBSPEC")
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Locate Android SDK manager
+        id: sdk
+        shell: bash
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: Android SDK manager not found."
+            exit 1
+          fi
+
+          echo "manager=$SDKMANAGER" >> "$GITHUB_OUTPUT"
+
+      - name: Generate Android project
+        working-directory: ${{ steps.extract.outputs.dir }}
+        run: flutter create --platforms=android .
+
+      - name: Configure Android compile SDK
+        working-directory: ${{ steps.extract.outputs.dir }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          candidates = [
+              Path("android/app/build.gradle.kts"),
+              Path("android/app/build.gradle")
+          ]
+
+          gradle = next((p for p in candidates if p.exists()), None)
+
+          if gradle is None:
+              raise SystemExit("Android app Gradle file not found")
+
+          lines = gradle.read_text().splitlines()
+          found = False
+
+          for i, line in enumerate(lines):
+              if re.match(r'^\s*compileSdk\s*=', line):
+                  indent = re.match(r'^\s*', line).group()
+                  lines[i] = indent + "compileSdk = 36"
+                  found = True
+                  break
+
+              if re.match(r'^\s*compileSdkVersion\s+', line):
+                  indent = re.match(r'^\s*', line).group()
+                  lines[i] = indent + "compileSdkVersion 36"
+                  found = True
+                  break
+
+          if not found:
+              raise SystemExit("Could not locate compileSdk declaration")
+
+          gradle.write_text("\n".join(lines) + "\n")
+          print("Android app compile SDK configured to 36")
+          PY
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          SDKMANAGER="${{ steps.sdk.outputs.manager }}"
+
+          yes | "$SDKMANAGER" --licenses || true
+
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358"
+
+      - name: Install Flutter dependencies
+        working-directory: ${{ steps.extract.outputs.dir }}
+        run: flutter pub get
+
+      - name: Fix Flutter plugin Android SDK versions
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          pub_cache = Path.home() / ".pub-cache" / "hosted" / "pub.dev"
+
+          if not pub_cache.exists():
+              raise SystemExit("Flutter package cache not found")
+
+          changed = []
+
+          for gradle in pub_cache.rglob("build.gradle*"):
+              if gradle.name not in ("build.gradle", "build.gradle.kts"):
+                  continue
+
+              if "android" not in gradle.parts:
+                  continue
+
+              lines = gradle.read_text().splitlines()
+              updated = False
+
+              for i, line in enumerate(lines):
+                  if re.match(r'^\s*compileSdk\s*=', line):
+                      indent = re.match(r'^\s*', line).group()
+                      lines[i] = indent + "compileSdk = 36"
+                      updated = True
+
+                  elif re.match(r'^\s*compileSdkVersion\s+', line):
+                      indent = re.match(r'^\s*', line).group()
+                      lines[i] = indent + "compileSdkVersion 36"
+                      updated = True
+
+              if updated:
+                  gradle.write_text("\n".join(lines) + "\n")
+                  changed.append(str(gradle))
+
+          print("Updated plugin Gradle files:", len(changed))
+
+          if not changed:
+              raise SystemExit("No plugin Gradle files were updated")
+          PY
+
+      - name: Check Supabase configuration
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$SUPABASE_URL" ]; then
+            echo "ERROR: SUPABASE_URL GitHub secret is missing."
+            exit 1
+          fi
+
+          if [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "ERROR: SUPABASE_ANON_KEY GitHub secret is missing."
+            exit 1
+          fi
+
+          echo "Supabase configuration is available."
+
+      - name: Build release APK
         working-directory: ${{ steps.extract.outputs.dir }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           flutter build apk --release \
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
             --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AfroNaija-Boost-Android-APK
+          path: ${{ steps.extract.outputs.dir }}/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
