@@ -23,7 +23,7 @@ jobs:
           ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" -print -quit)
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "No project ZIP found"
+            echo "Project ZIP not found"
             exit 1
           fi
 
@@ -46,9 +46,57 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Generate missing Android project files
+      - name: Generate Android project
         working-directory: ${{ steps.extract.outputs.dir }}
         run: flutter create --platforms=android .
+
+      - name: Set Android compile SDK to 36
+        working-directory: ${{ steps.extract.outputs.dir }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          candidates = [
+              Path("android/app/build.gradle"),
+              Path("android/app/build.gradle.kts")
+          ]
+
+          gradle = next((p for p in candidates if p.exists()), None)
+
+          if gradle is None:
+              raise SystemExit("Android app Gradle file not found")
+
+          content = gradle.read_text()
+
+          content, count1 = re.subn(
+              r'compileSdkVersion\s+.*',
+              'compileSdkVersion 36',
+              content
+          )
+
+          content, count2 = re.subn(
+              r'compileSdk\s*=\s*.*',
+              'compileSdk = 36',
+              content
+          )
+
+          if count1 + count2 == 0:
+              content, count3 = re.subn(
+                  r'compileSdk\s+.*',
+                  'compileSdk 36',
+                  content
+              )
+          else:
+              count3 = 0
+
+          if count1 + count2 + count3 == 0:
+              raise SystemExit("Could not locate compileSdk setting")
+
+          gradle.write_text(content)
+          print("Updated compileSdk to 36 in", gradle)
+          PY
 
       - name: Install dependencies
         working-directory: ${{ steps.extract.outputs.dir }}
