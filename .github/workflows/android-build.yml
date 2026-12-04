@@ -1,0 +1,64 @@
+
+name: AfroNaija Boost Android Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find and extract project ZIP
+        id: extract
+        shell: bash
+        run: |
+          ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" -print -quit)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: No ZIP file found in repository root."
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/afronaija_source"
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/afronaija_source"
+
+          PROJECT_DIR=$(find "$RUNNER_TEMP/afronaija_source" -type f -name "pubspec.yaml" -print -quit)
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: pubspec.yaml was not found inside the ZIP."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PROJECT_DIR")
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+          echo "Flutter project found: $PROJECT_DIR"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        working-directory: ${{ steps.extract.outputs.dir }}
+        run: flutter pub get
+
+      - name: Build release APK
+        working-directory: ${{ steps.extract.outputs.dir }}
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AfroNaija-Boost-Android-APK
+          path: ${{ steps.extract.outputs.dir }}/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
