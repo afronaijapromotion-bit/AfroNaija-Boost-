@@ -24,21 +24,13 @@ jobs:
         shell: bash
         run: |
           ZIP_FILE=$(find . -maxdepth 1 -type f -iname "*.zip" -print -quit)
-
-          if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: Project ZIP not found."
-            exit 1
-          fi
+          test -n "$ZIP_FILE" || { echo "Project ZIP missing"; exit 1; }
 
           mkdir -p "$RUNNER_TEMP/afronaija_source"
           unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/afronaija_source"
 
           PUBSPEC=$(find "$RUNNER_TEMP/afronaija_source" -type f -name pubspec.yaml -print -quit)
-
-          if [ -z "$PUBSPEC" ]; then
-            echo "ERROR: pubspec.yaml not found."
-            exit 1
-          fi
+          test -n "$PUBSPEC" || { echo "pubspec.yaml missing"; exit 1; }
 
           PROJECT_DIR=$(dirname "$PUBSPEC")
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
@@ -54,19 +46,14 @@ jobs:
         shell: bash
         run: |
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: Android SDK manager not found."
-            exit 1
-          fi
-
+          test -n "$SDKMANAGER" || { echo "SDK manager missing"; exit 1; }
           echo "manager=$SDKMANAGER" >> "$GITHUB_OUTPUT"
 
       - name: Generate Android project
         working-directory: ${{ steps.extract.outputs.dir }}
         run: flutter create --platforms=android .
 
-      - name: Configure Android compile SDK
+      - name: Configure Android release permissions and SDK
         working-directory: ${{ steps.extract.outputs.dir }}
         shell: bash
         run: |
@@ -74,15 +61,36 @@ jobs:
           from pathlib import Path
           import re
 
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          if not manifest.exists():
+              raise SystemExit("Main Android manifest not found")
+
+          xml = manifest.read_text()
+
+          permissions = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE"
+          ]
+
+          for permission in permissions:
+              entry = f'<uses-permission android:name="{permission}"/>'
+              if permission not in xml:
+                  xml = xml.replace("<application", entry + "\n    <application", 1)
+
+          if "android.permission.INTERNET" not in xml:
+              raise SystemExit("INTERNET permission could not be added")
+
+          manifest.write_text(xml)
+          print("Release INTERNET and network permissions added")
+
           candidates = [
               Path("android/app/build.gradle.kts"),
               Path("android/app/build.gradle")
           ]
 
           gradle = next((p for p in candidates if p.exists()), None)
-
           if gradle is None:
-              raise SystemExit("Android app Gradle file not found")
+              raise SystemExit("Android Gradle file not found")
 
           lines = gradle.read_text().splitlines()
           found = False
@@ -93,7 +101,6 @@ jobs:
                   lines[i] = indent + "compileSdk = 36"
                   found = True
                   break
-
               if re.match(r'^\s*compileSdkVersion\s+', line):
                   indent = re.match(r'^\s*', line).group()
                   lines[i] = indent + "compileSdkVersion 36"
@@ -101,17 +108,16 @@ jobs:
                   break
 
           if not found:
-              raise SystemExit("Could not locate compileSdk declaration")
+              raise SystemExit("compileSdk declaration not found")
 
           gradle.write_text("\n".join(lines) + "\n")
-          print("Android app compile SDK configured to 36")
+          print("compileSdk configured to 36")
           PY
 
       - name: Install Android SDK packages
         shell: bash
         run: |
           SDKMANAGER="${{ steps.sdk.outputs.manager }}"
-
           yes | "$SDKMANAGER" --licenses || true
 
           "$SDKMANAGER" --install \
@@ -131,17 +137,15 @@ jobs:
           from pathlib import Path
           import re
 
-          pub_cache = Path.home() / ".pub-cache" / "hosted" / "pub.dev"
-
-          if not pub_cache.exists():
+          root = Path.home() / ".pub-cache" / "hosted" / "pub.dev"
+          if not root.exists():
               raise SystemExit("Flutter package cache not found")
 
-          changed = []
+          changed = 0
 
-          for gradle in pub_cache.rglob("build.gradle*"):
+          for gradle in root.rglob("build.gradle*"):
               if gradle.name not in ("build.gradle", "build.gradle.kts"):
                   continue
-
               if "android" not in gradle.parts:
                   continue
 
@@ -153,7 +157,6 @@ jobs:
                       indent = re.match(r'^\s*', line).group()
                       lines[i] = indent + "compileSdk = 36"
                       updated = True
-
                   elif re.match(r'^\s*compileSdkVersion\s+', line):
                       indent = re.match(r'^\s*', line).group()
                       lines[i] = indent + "compileSdkVersion 36"
@@ -161,12 +164,11 @@ jobs:
 
               if updated:
                   gradle.write_text("\n".join(lines) + "\n")
-                  changed.append(str(gradle))
+                  changed += 1
 
-          print("Updated plugin Gradle files:", len(changed))
-
-          if not changed:
-              raise SystemExit("No plugin Gradle files were updated")
+          print("Updated plugin Gradle files:", changed)
+          if changed == 0:
+              raise SystemExit("No plugin Gradle files updated")
           PY
 
       - name: Check Supabase configuration
@@ -175,17 +177,9 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         shell: bash
         run: |
-          if [ -z "$SUPABASE_URL" ]; then
-            echo "ERROR: SUPABASE_URL GitHub secret is missing."
-            exit 1
-          fi
-
-          if [ -z "$SUPABASE_ANON_KEY" ]; then
-            echo "ERROR: SUPABASE_ANON_KEY GitHub secret is missing."
-            exit 1
-          fi
-
-          echo "Supabase configuration is available."
+          test -n "$SUPABASE_URL" || { echo "SUPABASE_URL secret missing"; exit 1; }
+          test -n "$SUPABASE_ANON_KEY" || { echo "SUPABASE_ANON_KEY secret missing"; exit 1; }
+          echo "Supabase build configuration found"
 
       - name: Build release APK
         working-directory: ${{ steps.extract.outputs.dir }}
@@ -196,6 +190,15 @@ jobs:
           flutter build apk --release \
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
             --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+      - name: Verify release APK permissions
+        working-directory: ${{ steps.extract.outputs.dir }}
+        shell: bash
+        run: |
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions "$APK" > permissions.txt
+          cat permissions.txt
+          grep -q "android.permission.INTERNET" permissions.txt
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
