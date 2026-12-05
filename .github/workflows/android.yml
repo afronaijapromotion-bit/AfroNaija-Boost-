@@ -22,28 +22,30 @@ jobs:
 
       - name: Verify source ZIP
         run: |
-          if [ ! -f "AfroNaija_Boost_Final_Source_FIXED.zip" ]; then
-            echo "ERROR: Source ZIP not found in repository root."
+          test -f AfroNaija_Boost_Final_Source_FIXED.zip || {
+            echo "ERROR: Source ZIP not found."
             exit 1
-          fi
+          }
 
       - name: Extract source ZIP
         run: |
           mkdir -p "$RUNNER_TEMP/afronaija_source"
-          unzip -q "AfroNaija_Boost_Final_Source_FIXED.zip" -d "$RUNNER_TEMP/afronaija_source"
+          unzip -q AfroNaija_Boost_Final_Source_FIXED.zip \
+            -d "$RUNNER_TEMP/afronaija_source"
 
-          PROJECT_DIR=$(find "$RUNNER_TEMP/afronaija_source" -name pubspec.yaml -print -quit)
+          PROJECT_FILE=$(find "$RUNNER_TEMP/afronaija_source" \
+            -name pubspec.yaml -print -quit)
 
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: pubspec.yaml not found."
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERROR: Flutter project not found."
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$PROJECT_DIR")
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Flutter project: $PROJECT_DIR"
+          echo "Found Flutter project: $PROJECT_DIR"
 
-      - name: Set up Java
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -59,6 +61,61 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter create --platforms=android --org com.afronaija .
 
+      - name: Fix Android compile SDK to 36
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          candidates = [
+              Path("android/app/build.gradle"),
+              Path("android/app/build.gradle.kts")
+          ]
+
+          gradle_file = next((p for p in candidates if p.exists()), None)
+
+          if gradle_file is None:
+              raise SystemExit("ERROR: Android app Gradle file not found.")
+
+          content = gradle_file.read_text()
+
+          patterns = [
+              (r'compileSdk\s*=\s*flutter\.compileSdkVersion',
+               'compileSdk = 36'),
+              (r'compileSdkVersion\s+flutter\.compileSdkVersion',
+               'compileSdkVersion 36'),
+              (r'compileSdk\s+flutter\.compileSdkVersion',
+               'compileSdk 36'),
+              (r'compileSdk\s*=\s*\d+',
+               'compileSdk = 36'),
+              (r'compileSdkVersion\s+\d+',
+               'compileSdkVersion 36'),
+              (r'compileSdk\s+\d+',
+               'compileSdk 36')
+          ]
+
+          updated = False
+
+          for pattern, replacement in patterns:
+              content, count = re.subn(pattern, replacement, content, count=1)
+              if count:
+                  updated = True
+                  break
+
+          if not updated:
+              raise SystemExit(
+                  "ERROR: Could not locate compileSdk setting in " +
+                  str(gradle_file)
+              )
+
+          gradle_file.write_text(content)
+          print("Updated", gradle_file, "to Android compileSdk 36.")
+
+          if not re.search(r'compileSdk(?:Version)?\s*(?:=\s*)?36\b', content):
+              raise SystemExit("ERROR: compileSdk 36 verification failed.")
+          PY
+
       - name: Configure Android permissions and login callback
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
@@ -68,8 +125,8 @@ jobs:
 
           path = Path("android/app/src/main/AndroidManifest.xml")
           ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
-          ns = "{http://schemas.android.com/apk/res/android}"
 
+          ns = "{http://schemas.android.com/apk/res/android}"
           tree = ET.parse(path)
           root = tree.getroot()
 
@@ -87,7 +144,7 @@ jobs:
 
           application = root.find("application")
           if application is None:
-              raise SystemExit("Application element missing")
+              raise SystemExit("Application element not found.")
 
           activity = next(
               (a for a in application.findall("activity")
@@ -96,7 +153,7 @@ jobs:
           )
 
           if activity is None:
-              raise SystemExit("MainActivity missing")
+              raise SystemExit("MainActivity not found.")
 
           callback_exists = any(
               (data := intent.find("data")) is not None
@@ -122,29 +179,29 @@ jobs:
               })
 
           tree.write(path, encoding="utf-8", xml_declaration=True)
-          print("Android manifest configured successfully.")
+          print("Android manifest configured.")
           PY
 
       - name: Install Flutter dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter pub get
 
-      - name: Verify Supabase configuration
+      - name: Verify Supabase secrets
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           if [ -z "$SUPABASE_URL" ]; then
-            echo "ERROR: SUPABASE_URL secret is missing."
+            echo "ERROR: SUPABASE_URL is missing."
             exit 1
           fi
 
           if [ -z "$SUPABASE_ANON_KEY" ]; then
-            echo "ERROR: SUPABASE_ANON_KEY secret is missing."
+            echo "ERROR: SUPABASE_ANON_KEY is missing."
             exit 1
           fi
 
-          echo "Supabase secrets are configured."
+          echo "Supabase configuration verified."
 
       - name: Analyze application
         working-directory: ${{ env.PROJECT_DIR }}
@@ -166,11 +223,11 @@ jobs:
           APK="build/app/outputs/flutter-apk/app-release.apk"
 
           if [ ! -s "$APK" ]; then
-            echo "ERROR: APK file was not generated."
+            echo "ERROR: APK was not generated."
             exit 1
           fi
 
-          echo "APK successfully generated:"
+          echo "APK generated successfully:"
           ls -lh "$APK"
 
       - name: Upload Android APK
