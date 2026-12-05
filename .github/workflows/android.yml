@@ -1,1 +1,181 @@
 
+name: Build AfroNaija Boost Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'AfroNaija_Boost_Final_Source_FIXED.zip'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build AfroNaija Boost
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify source ZIP
+        run: |
+          if [ ! -f "AfroNaija_Boost_Final_Source_FIXED.zip" ]; then
+            echo "ERROR: Source ZIP not found in repository root."
+            exit 1
+          fi
+
+      - name: Extract source ZIP
+        run: |
+          mkdir -p "$RUNNER_TEMP/afronaija_source"
+          unzip -q "AfroNaija_Boost_Final_Source_FIXED.zip" -d "$RUNNER_TEMP/afronaija_source"
+
+          PROJECT_DIR=$(find "$RUNNER_TEMP/afronaija_source" -name pubspec.yaml -print -quit)
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: pubspec.yaml not found."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PROJECT_DIR")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Flutter project: $PROJECT_DIR"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android platform
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter create --platforms=android --org com.afronaija .
+
+      - name: Configure Android permissions and login callback
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          path = Path("android/app/src/main/AndroidManifest.xml")
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          ns = "{http://schemas.android.com/apk/res/android}"
+
+          tree = ET.parse(path)
+          root = tree.getroot()
+
+          for permission in [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE"
+          ]:
+              if not any(
+                  p.get(ns + "name") == permission
+                  for p in root.findall("uses-permission")
+              ):
+                  ET.SubElement(root, "uses-permission", {
+                      ns + "name": permission
+                  })
+
+          application = root.find("application")
+          if application is None:
+              raise SystemExit("Application element missing")
+
+          activity = next(
+              (a for a in application.findall("activity")
+               if a.get(ns + "name") == ".MainActivity"),
+              None
+          )
+
+          if activity is None:
+              raise SystemExit("MainActivity missing")
+
+          callback_exists = any(
+              (data := intent.find("data")) is not None
+              and data.get(ns + "scheme") == "afronaijaboost"
+              and data.get(ns + "host") == "login-callback"
+              for intent in activity.findall("intent-filter")
+          )
+
+          if not callback_exists:
+              intent = ET.SubElement(activity, "intent-filter")
+              ET.SubElement(intent, "action", {
+                  ns + "name": "android.intent.action.VIEW"
+              })
+              ET.SubElement(intent, "category", {
+                  ns + "name": "android.intent.category.DEFAULT"
+              })
+              ET.SubElement(intent, "category", {
+                  ns + "name": "android.intent.category.BROWSABLE"
+              })
+              ET.SubElement(intent, "data", {
+                  ns + "scheme": "afronaijaboost",
+                  ns + "host": "login-callback"
+              })
+
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          print("Android manifest configured successfully.")
+          PY
+
+      - name: Install Flutter dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter pub get
+
+      - name: Verify Supabase configuration
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ]; then
+            echo "ERROR: SUPABASE_URL secret is missing."
+            exit 1
+          fi
+
+          if [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "ERROR: SUPABASE_ANON_KEY secret is missing."
+            exit 1
+          fi
+
+          echo "Supabase secrets are configured."
+
+      - name: Analyze application
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter analyze lib --no-pub --no-fatal-infos --no-fatal-warnings
+
+      - name: Build release APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          flutter build apk --release \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+      - name: Verify APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK file was not generated."
+            exit 1
+          fi
+
+          echo "APK successfully generated:"
+          ls -lh "$APK"
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AfroNaija-Boost-Android-APK
+          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
