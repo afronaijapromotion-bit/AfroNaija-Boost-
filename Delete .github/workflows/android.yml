@@ -1,0 +1,225 @@
+name: Build AfroNaija Boost Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'AfroNaija_Boost_Final_Source_FIXED.zip'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: afronaija-boost-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build AfroNaija Boost APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify and extract fixed source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_FILE='AfroNaija_Boost_Final_Source_FIXED.zip'
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: $ZIP_FILE must be in the repository root."
+            ls -lah
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/afronaija_source"
+          unzip -oq "$ZIP_FILE" -d "$RUNNER_TEMP/afronaija_source"
+          PUBSPEC="$(find "$RUNNER_TEMP/afronaija_source" -type f -name pubspec.yaml -print -quit)"
+          if [ -z "$PUBSPEC" ]; then
+            echo 'ERROR: pubspec.yaml not found inside source ZIP.'
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$PUBSPEC")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Using Flutter project: $PROJECT_DIR"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android platform files
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter create --platforms=android --org com.afronaija .
+
+      - name: Configure Android manifest and app compile SDK
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import xml.etree.ElementTree as ET
+
+          manifest = Path('android/app/src/main/AndroidManifest.xml')
+          if not manifest.exists():
+              raise SystemExit('ERROR: AndroidManifest.xml was not generated.')
+          ET.register_namespace('android', 'http://schemas.android.com/apk/res/android')
+          ns = '{http://schemas.android.com/apk/res/android}'
+          tree = ET.parse(manifest)
+          root = tree.getroot()
+
+          for permission in ('android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE'):
+              if not any(p.get(ns + 'name') == permission for p in root.findall('uses-permission')):
+                  ET.SubElement(root, 'uses-permission', {ns + 'name': permission})
+
+          application = root.find('application')
+          if application is None:
+              raise SystemExit('ERROR: Android application element is missing.')
+          activity = next((a for a in application.findall('activity') if a.get(ns + 'name') == '.MainActivity'), None)
+          if activity is None:
+              raise SystemExit('ERROR: MainActivity was not found.')
+
+          callback_exists = any(
+              (data := intent.find('data')) is not None
+              and data.get(ns + 'scheme') == 'afronaijaboost'
+              and data.get(ns + 'host') == 'login-callback'
+              for intent in activity.findall('intent-filter')
+          )
+          if not callback_exists:
+              intent = ET.SubElement(activity, 'intent-filter')
+              ET.SubElement(intent, 'action', {ns + 'name': 'android.intent.action.VIEW'})
+              ET.SubElement(intent, 'category', {ns + 'name': 'android.intent.category.DEFAULT'})
+              ET.SubElement(intent, 'category', {ns + 'name': 'android.intent.category.BROWSABLE'})
+              ET.SubElement(intent, 'data', {ns + 'scheme': 'afronaijaboost', ns + 'host': 'login-callback'})
+          tree.write(manifest, encoding='utf-8', xml_declaration=True)
+
+          gradle_files = [Path('android/app/build.gradle'), Path('android/app/build.gradle.kts')]
+          gradle = next((p for p in gradle_files if p.exists()), None)
+          if gradle is None:
+              raise SystemExit('ERROR: app Gradle build file is missing.')
+          content = gradle.read_text()
+          patterns = [
+              (r'(?m)^(\s*compileSdkVersion\s+)(?:flutter\.compileSdkVersion|\d+)(\s*)$', r'\g<1>36\g<2>'),
+              (r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)(\s*)$', r'\g<1>36\g<2>'),
+              (r'(?m)^(\s*compileSdk\s+)(?:flutter\.compileSdkVersion|\d+)(\s*)$', r'\g<1>36\g<2>'),
+          ]
+          changed = False
+          for pattern, replacement in patterns:
+              content, count = re.subn(pattern, replacement, content, count=1)
+              if count:
+                  changed = True
+                  break
+          if not changed:
+              raise SystemExit('ERROR: Could not set app compileSdk to 36 in ' + str(gradle))
+          gradle.write_text(content)
+          print('Android manifest configured; app compileSdk set to 36.')
+          PY
+
+      - name: Install Flutter dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter pub get
+
+      - name: Fix Android compile SDK for file_picker plugin
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          pub_cache = Path.home() / '.pub-cache' / 'hosted'
+          if not pub_cache.exists():
+              raise SystemExit('ERROR: Pub cache not found after flutter pub get.')
+
+          targets = []
+          for package in ('file_picker', 'flutter_plugin_android_lifecycle'):
+              for pattern in (f'**/{package}-*/android/build.gradle', f'**/{package}-*/android/build.gradle.kts'):
+                  targets.extend(pub_cache.glob(pattern))
+
+          targets = sorted(set(targets))
+          if not targets:
+              raise SystemExit('ERROR: Android Gradle files for file_picker/plugin lifecycle were not found.')
+
+          for gradle in targets:
+              content = gradle.read_text()
+              patterns = [
+                  r'(?m)^(\s*compileSdkVersion\s+)(?:flutter\.compileSdkVersion|\d+)(\s*)$',
+                  r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)(\s*)$',
+                  r'(?m)^(\s*compileSdk\s+)(?:flutter\.compileSdkVersion|\d+)(\s*)$',
+              ]
+              updated = content
+              changed = False
+              for pattern in patterns:
+                  updated, count = re.subn(pattern, r'\g<1>36\g<2>', updated, count=1)
+                  if count:
+                      changed = True
+                      break
+              if not changed:
+                  raise SystemExit('ERROR: Could not locate compileSdk setting in ' + str(gradle))
+              gradle.write_text(updated)
+              print(f'Patched plugin compileSdk to 36: {gradle}')
+
+          print('All targeted Android plugin Gradle files now compile against API 36.')
+          PY
+
+      - name: Verify Supabase GitHub secrets
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_URL" || { echo 'ERROR: SUPABASE_URL secret is missing.'; exit 1; }
+          test -n "$SUPABASE_ANON_KEY" || { echo 'ERROR: SUPABASE_ANON_KEY secret is missing.'; exit 1; }
+          echo 'Both Supabase secrets are present.'
+
+      - name: Analyze application source
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter analyze lib --no-pub --no-fatal-infos --no-fatal-warnings
+
+      - name: Build release APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          flutter build apk --release \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+      - name: Verify APK and internet permission
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK='build/app/outputs/flutter-apk/app-release.apk'
+          test -s "$APK" || { echo 'ERROR: Release APK was not generated.'; exit 1; }
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          test -n "$AAPT" || { echo 'ERROR: Android aapt tool not found.'; exit 1; }
+          "$AAPT" dump permissions "$APK" | tee "$RUNNER_TEMP/afronaija-permissions.txt"
+          grep -q 'android.permission.INTERNET' "$RUNNER_TEMP/afronaija-permissions.txt"
+          echo 'APK verified successfully.'
+          ls -lh "$APK"
+
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AfroNaija-Boost-Android-APK
+          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
