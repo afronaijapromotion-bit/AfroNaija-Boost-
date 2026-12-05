@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'AfroNaija_Boost_Admin_App_Source.zip'
+      - 'AfroNaija_Boost_Admin_App_Source_FIXED.zip'
       - '.github/workflows/admin-android.yml'
 permissions:
   contents: read
@@ -21,10 +21,12 @@ jobs:
           channel: stable
       - name: Extract Admin source ZIP
         run: |
-          test -f AfroNaija_Boost_Admin_App_Source.zip
-          unzip -oq AfroNaija_Boost_Admin_App_Source.zip -d .
-          test -f admin-app/pubspec.yaml
-          test -f admin-app/lib/main.dart
+          test -f AfroNaija_Boost_Admin_App_Source_FIXED.zip
+          mkdir -p extracted-admin-source
+          unzip -oq AfroNaija_Boost_Admin_App_Source_FIXED.zip -d extracted-admin-source
+          test -f extracted-admin-source/admin-app/pubspec.yaml
+          test -f extracted-admin-source/admin-app/lib/main.dart
+          cp -a extracted-admin-source/admin-app ./admin-app
       - name: Generate Android project
         working-directory: admin-app
         run: flutter create --platforms=android --org com.afronaija .
