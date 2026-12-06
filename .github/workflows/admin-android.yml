@@ -33,6 +33,49 @@ jobs:
       - name: Generate Android project
         working-directory: admin-app
         run: flutter create --platforms=android --org com.afronaija .
+      - name: Configure Firebase Android app
+        working-directory: admin-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p android/app
+          cp "firebase/google-services.json" android/app/google-services.json
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          settings = Path('android/settings.gradle.kts')
+          app_kts = Path('android/app/build.gradle.kts')
+          app_groovy = Path('android/app/build.gradle')
+          if not settings.exists():
+              raise SystemExit('Firebase setup: settings.gradle.kts missing')
+          s = settings.read_text()
+          if 'com.google.gms.google-services' not in s:
+              m = re.search(r'(?m)^plugins\s*\{', s)
+              if not m:
+                  raise SystemExit('Firebase setup: settings plugins block missing')
+              s = s[:m.end()] + '\n    id("com.google.gms.google-services") version "4.4.2" apply false' + s[m.end():]
+              settings.write_text(s)
+          if app_kts.exists():
+              s = app_kts.read_text()
+              if 'com.google.gms.google-services' not in s:
+                  m = re.search(r'(?m)^plugins\s*\{', s)
+                  if not m:
+                      raise SystemExit('Firebase setup: app plugins block missing')
+                  s = s[:m.end()] + '\n    id("com.google.gms.google-services")' + s[m.end():]
+                  app_kts.write_text(s)
+          elif app_groovy.exists():
+              s = app_groovy.read_text()
+              if 'com.google.gms.google-services' not in s:
+                  app_groovy.write_text("apply plugin: 'com.google.gms.google-services'\n" + s)
+          else:
+              raise SystemExit('Firebase setup: app Gradle file missing')
+          manifest = Path('android/app/src/main/AndroidManifest.xml')
+          s = manifest.read_text()
+          if 'android.permission.POST_NOTIFICATIONS' not in s:
+              s = re.sub(r'(<manifest[^>]*>)', r'\1\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>', s, count=1)
+              manifest.write_text(s)
+          print('Firebase config copied; Google Services plugin and notification permission configured.')
+          PY
       - name: Set Android SDK and internet permission
         working-directory: admin-app
         run: |
