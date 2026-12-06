@@ -103,6 +103,77 @@ jobs:
         run: |
           flutter pub get
           dart run flutter_launcher_icons
+      - name: Enable Android core library desugaring for notifications
+        working-directory: admin-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import re
+
+          def add_to_block(source, block_name, line):
+              match = re.search(r'(?m)^[ \t]*' + re.escape(block_name) + r'\s*\{', source)
+              if not match:
+                  return None
+              depth = 1
+              i = match.end()
+              while i < len(source) and depth:
+                  if source[i] == '{': depth += 1
+                  elif source[i] == '}': depth -= 1
+                  i += 1
+              if depth:
+                  raise SystemExit(f'Unclosed {block_name} block')
+              close = i - 1
+              return source[:close] + '\n' + line + '\n' + source[close:]
+
+          kts = Path('android/app/build.gradle.kts')
+          groovy = Path('android/app/build.gradle')
+          if kts.exists():
+              path = kts
+              source = path.read_text()
+              if 'isCoreLibraryDesugaringEnabled = true' not in source:
+                  if re.search(r'(?m)^\s*compileOptions\s*\{', source):
+                      source = add_to_block(source, 'compileOptions',
+                          '        isCoreLibraryDesugaringEnabled = true')
+                  else:
+                      source = add_to_block(source, 'android',
+                          '    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n        isCoreLibraryDesugaringEnabled = true\n    }')
+                  if source is None:
+                      raise SystemExit('Could not configure compileOptions in Kotlin Gradle file')
+              if 'desugar_jdk_libs' not in source:
+                  updated = add_to_block(source, 'dependencies',
+                      '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")')
+                  if updated is None:
+                      source += '\n\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")\n}\n'
+                  else:
+                      source = updated
+              path.write_text(source)
+          elif groovy.exists():
+              path = groovy
+              source = path.read_text()
+              if 'coreLibraryDesugaringEnabled true' not in source:
+                  if re.search(r'(?m)^\s*compileOptions\s*\{', source):
+                      source = add_to_block(source, 'compileOptions',
+                          '        coreLibraryDesugaringEnabled true')
+                  else:
+                      source = add_to_block(source, 'android',
+                          '    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n        coreLibraryDesugaringEnabled true\n    }')
+                  if source is None:
+                      raise SystemExit('Could not configure compileOptions in Groovy Gradle file')
+              if 'desugar_jdk_libs' not in source:
+                  updated = add_to_block(source, 'dependencies',
+                      "    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'")
+                  if updated is None:
+                      source += "\n\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'\n}\n"
+                  else:
+                      source = updated
+              path.write_text(source)
+          else:
+              raise SystemExit('Android app Gradle file not found')
+          print(f'Core library desugaring configured in {path}')
+          print('Added desugar_jdk_libs 2.1.5')
+          PYCODE
       - name: Raise file_picker plugin compile SDK to 36
         working-directory: admin-app
         run: |
