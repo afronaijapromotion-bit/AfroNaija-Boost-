@@ -5,7 +5,6 @@ on:
     paths:
       - 'AfroNaija_Boost_Admin_App_Source_FIXED.zip'
       - '.github/workflows/admin-android.yml'
-      - '.github/workflows/admin-android.yml'
 permissions:
   contents: read
 jobs:
@@ -20,13 +19,17 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - name: Extract Admin source ZIP
+      - name: Extract Admin source ZIP (clean extraction)
         run: |
           ZIP_FILE='AfroNaija_Boost_Admin_App_Source_FIXED.zip'
           test -f "$ZIP_FILE" || { echo "Missing $ZIP_FILE in repository root"; ls -lah; exit 1; }
+          rm -rf admin-app
           unzip -oq "$ZIP_FILE" -d .
           test -f admin-app/pubspec.yaml
           test -f admin-app/lib/main.dart
+          echo 'Analyzing this exact source file:'
+          sha256sum admin-app/lib/main.dart
+          grep -n 'mainAxisSize' admin-app/lib/main.dart || true
       - name: Generate Android project
         working-directory: admin-app
         run: flutter create --platforms=android --org com.afronaija .
