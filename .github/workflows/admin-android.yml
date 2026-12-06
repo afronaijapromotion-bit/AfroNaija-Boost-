@@ -5,6 +5,7 @@ on:
     paths:
       - 'AfroNaija_Boost_Admin_App_Source_FIXED.zip'
       - '.github/workflows/admin-android.yml'
+      - '.github/workflows/admin-android.yml'
 permissions:
   contents: read
 jobs:
@@ -21,8 +22,9 @@ jobs:
           channel: stable
       - name: Extract Admin source ZIP
         run: |
-          test -f AfroNaija_Boost_Admin_App_Source_FIXED.zip
-          unzip -oq AfroNaija_Boost_Admin_App_Source_FIXED.zip -d .
+          ZIP_FILE='AfroNaija_Boost_Admin_App_Source_FIXED.zip'
+          test -f "$ZIP_FILE" || { echo "Missing $ZIP_FILE in repository root"; ls -lah; exit 1; }
+          unzip -oq "$ZIP_FILE" -d .
           test -f admin-app/pubspec.yaml
           test -f admin-app/lib/main.dart
       - name: Generate Android project
@@ -52,7 +54,9 @@ jobs:
           PYCODE
       - name: Install Flutter packages
         working-directory: admin-app
-        run: flutter pub get
+        run: |
+          flutter pub get
+          dart run flutter_launcher_icons
       - name: Check Supabase secrets
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
