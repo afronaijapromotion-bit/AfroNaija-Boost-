@@ -1,4 +1,5 @@
-name: Build AfroNaija Boost Android APK
+
+name: Build AfroNaija Boost Android APK and AAB
 
 on:
   workflow_dispatch:
@@ -17,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build AfroNaija Boost APK
+    name: Build AfroNaija Boost APK and AAB
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -62,49 +63,6 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter create --platforms=android --org com.afronaija .
 
-      - name: Configure Firebase Android app
-        working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p android/app
-          cp "firebase/google-services.json" android/app/google-services.json
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          settings = Path('android/settings.gradle.kts')
-          app_kts = Path('android/app/build.gradle.kts')
-          app_groovy = Path('android/app/build.gradle')
-          if not settings.exists():
-              raise SystemExit('Firebase setup: settings.gradle.kts missing')
-          s = settings.read_text()
-          if 'com.google.gms.google-services' not in s:
-              m = re.search(r'(?m)^plugins\s*\{', s)
-              if not m:
-                  raise SystemExit('Firebase setup: settings plugins block missing')
-              s = s[:m.end()] + '\n    id("com.google.gms.google-services") version "4.4.2" apply false' + s[m.end():]
-              settings.write_text(s)
-          if app_kts.exists():
-              s = app_kts.read_text()
-              if 'com.google.gms.google-services' not in s:
-                  m = re.search(r'(?m)^plugins\s*\{', s)
-                  if not m:
-                      raise SystemExit('Firebase setup: app plugins block missing')
-                  s = s[:m.end()] + '\n    id("com.google.gms.google-services")' + s[m.end():]
-                  app_kts.write_text(s)
-          elif app_groovy.exists():
-              s = app_groovy.read_text()
-              if 'com.google.gms.google-services' not in s:
-                  app_groovy.write_text("apply plugin: 'com.google.gms.google-services'\n" + s)
-          else:
-              raise SystemExit('Firebase setup: app Gradle file missing')
-          manifest = Path('android/app/src/main/AndroidManifest.xml')
-          s = manifest.read_text()
-          if 'android.permission.POST_NOTIFICATIONS' not in s:
-              s = re.sub(r'(<manifest[^>]*>)', r'\1\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>', s, count=1)
-              manifest.write_text(s)
-          print('Firebase config copied; Google Services plugin and notification permission configured.')
-          PY
       - name: Configure Android manifest and app compile SDK
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
@@ -170,56 +128,9 @@ jobs:
           print('Android manifest configured; app compileSdk set to 36.')
           PY
 
-      - name: Enable Android core library desugaring for notifications
-        working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PYTHON'
-          from pathlib import Path
-          import re
-          gradle = Path('android/app/build.gradle.kts')
-          is_kts = gradle.exists()
-          if not is_kts:
-              gradle = Path('android/app/build.gradle')
-          if not gradle.exists():
-              raise SystemExit('ERROR: app Gradle file not found for desugaring configuration.')
-          text = gradle.read_text()
-          if is_kts:
-              if 'isCoreLibraryDesugaringEnabled' not in text:
-                  pattern = r'(?s)(compileOptions\s*\{)'
-                  if re.search(pattern, text):
-                      text = re.sub(pattern, r'\1\n        isCoreLibraryDesugaringEnabled = true', text, count=1)
-                  else:
-                      text += '\nandroid {\n    compileOptions {\n        isCoreLibraryDesugaringEnabled = true\n    }\n}\n'
-              if 'coreLibraryDesugaring(' not in text:
-                  dep = '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")\n}\n'
-                  if re.search(r'(?m)^dependencies\s*\{', text):
-                      text = re.sub(r'(?m)^dependencies\s*\{', 'dependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")', text, count=1)
-                  else:
-                      text += dep
-          else:
-              if 'coreLibraryDesugaringEnabled true' not in text:
-                  pattern = r'(?s)(compileOptions\s*\{)'
-                  if re.search(pattern, text):
-                      text = re.sub(pattern, r'\1\n        coreLibraryDesugaringEnabled true', text, count=1)
-                  else:
-                      text += '\nandroid {\n    compileOptions {\n        coreLibraryDesugaringEnabled true\n    }\n}\n'
-              if 'coreLibraryDesugaring ' not in text and 'coreLibraryDesugaring(' not in text:
-                  dep = "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'\n}\n"
-                  if re.search(r'(?m)^dependencies\s*\{', text):
-                      text = re.sub(r'(?m)^dependencies\s*\{', "dependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'", text, count=1)
-                  else:
-                      text += dep
-          gradle.write_text(text)
-          print('Core library desugaring enabled with desugar_jdk_libs 2.1.5.')
-          PYTHON
-
       - name: Install Flutter dependencies
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          flutter pub get
-          dart run flutter_launcher_icons
+        run: flutter pub get
 
       - name: Fix Android compile SDK for file_picker plugin
         working-directory: ${{ env.PROJECT_DIR }}
@@ -265,6 +176,150 @@ jobs:
           print('All targeted Android plugin Gradle files now compile against API 36.')
           PY
 
+      - name: Configure Android release signing
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "Missing ANDROID_KEYSTORE_BASE64"; exit 1; }
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "Missing ANDROID_KEYSTORE_PASSWORD"; exit 1; }
+          test -n "$ANDROID_KEY_ALIAS" || { echo "Missing ANDROID_KEY_ALIAS"; exit 1; }
+          test -n "$ANDROID_KEY_PASSWORD" || { echo "Missing ANDROID_KEY_PASSWORD"; exit 1; }
+
+          mkdir -p android/app
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+          test -s android/app/upload-keystore.jks
+
+          cat > android/key.properties <<EOF
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=app/upload-keystore.jks
+          EOF
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          groovy = Path('android/app/build.gradle')
+          kotlin = Path('android/app/build.gradle.kts')
+
+          if groovy.exists():
+              p = groovy
+              text = p.read_text()
+
+              if 'keystorePropertiesFile' not in text:
+                  match = re.search(r'(?s)\bplugins\s*\{.*?\}', text)
+                  if not match:
+                      raise SystemExit('Could not locate Gradle plugins block.')
+                  props = """
+          def keystoreProperties = new Properties()
+          def keystorePropertiesFile = rootProject.file('key.properties')
+          if (keystorePropertiesFile.exists()) {
+              keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+          }
+          """
+                  text = text[:match.end()] + '\n' + props + text[match.end():]
+
+              if 'signingConfigs {' not in text:
+                  match = re.search(r'(?m)^(\s*)buildTypes\s*\{', text)
+                  if not match:
+                      raise SystemExit('Could not locate Android buildTypes block.')
+                  signing = """
+              signingConfigs {
+                  release {
+                      keyAlias keystoreProperties['keyAlias']
+                      keyPassword keystoreProperties['keyPassword']
+                      storeFile file(keystoreProperties['storeFile'])
+                      storePassword keystoreProperties['storePassword']
+                  }
+              }
+
+          """
+                  text = text[:match.start()] + signing + text[match.start():]
+
+              text, count = re.subn(
+                  r'(?m)^(\s*)signingConfig\s*(?:=\s*)?signingConfigs\.debug\s*$',
+                  r'\1signingConfig signingConfigs.release',
+                  text,
+                  count=1
+              )
+              if count == 0:
+                  text, count = re.subn(
+                      r'(?m)^(\s*)signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)\s*$',
+                      r'\1signingConfig = signingConfigs.getByName("release")',
+                      text,
+                      count=1
+                  )
+              if count == 0:
+                  raise SystemExit('Could not replace debug signing with release signing.')
+              p.write_text(text)
+
+          elif kotlin.exists():
+              p = kotlin
+              text = p.read_text()
+
+              if 'keystorePropertiesFile' not in text:
+                  match = re.search(r'(?s)\bplugins\s*\{.*?\}', text)
+                  if not match:
+                      raise SystemExit('Could not locate Kotlin Gradle plugins block.')
+                  props = """
+          val keystoreProperties = java.util.Properties()
+          val keystorePropertiesFile = rootProject.file("key.properties")
+          if (keystorePropertiesFile.exists()) {
+              java.io.FileInputStream(keystorePropertiesFile).use {
+                  keystoreProperties.load(it)
+              }
+          }
+          """
+                  text = text[:match.end()] + '\n' + props + text[match.end():]
+
+              if 'create("release")' not in text:
+                  match = re.search(r'(?m)^(\s*)buildTypes\s*\{', text)
+                  if not match:
+                      raise SystemExit('Could not locate Kotlin Android buildTypes block.')
+                  signing = """
+              signingConfigs {
+                  create("release") {
+                      keyAlias = keystoreProperties["keyAlias"] as String
+                      keyPassword = keystoreProperties["keyPassword"] as String
+                      storeFile = file(keystoreProperties["storeFile"] as String)
+                      storePassword = keystoreProperties["storePassword"] as String
+                  }
+              }
+
+          """
+                  text = text[:match.start()] + signing + text[match.start():]
+
+              text, count = re.subn(
+                  r'(?m)^(\s*)signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)\s*$',
+                  r'\1signingConfig = signingConfigs.getByName("release")',
+                  text,
+                  count=1
+              )
+              if count == 0:
+                  text, count = re.subn(
+                      r'(?m)^(\s*)signingConfig\s*=\s*signingConfigs\.debug\s*$',
+                      r'\1signingConfig = signingConfigs.getByName("release")',
+                      text,
+                      count=1
+                  )
+              if count == 0:
+                  raise SystemExit('Could not replace Kotlin debug signing with release signing.')
+              p.write_text(text)
+
+          else:
+              raise SystemExit('No Android app Gradle build file was found.')
+
+          print('Android release signing configured.')
+          PY
+
       - name: Verify Supabase GitHub secrets
         shell: bash
         env:
@@ -280,7 +335,7 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter analyze lib --no-pub --no-fatal-infos --no-fatal-warnings
 
-      - name: Build release APK
+      - name: Build signed release APK
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         env:
@@ -292,24 +347,51 @@ jobs:
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
             --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
 
-      - name: Verify APK and internet permission
+      - name: Build signed Google Play AAB
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          flutter build appbundle --release \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+      - name: Verify APK and AAB
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
           set -euo pipefail
+
           APK='build/app/outputs/flutter-apk/app-release.apk'
+          AAB='build/app/outputs/bundle/release/app-release.aab'
+
           test -s "$APK" || { echo 'ERROR: Release APK was not generated.'; exit 1; }
+          test -s "$AAB" || { echo 'ERROR: Release AAB was not generated.'; exit 1; }
+
           AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
           test -n "$AAPT" || { echo 'ERROR: Android aapt tool not found.'; exit 1; }
+
           "$AAPT" dump permissions "$APK" | tee "$RUNNER_TEMP/afronaija-permissions.txt"
           grep -q 'android.permission.INTERNET' "$RUNNER_TEMP/afronaija-permissions.txt"
-          echo 'APK verified successfully.'
-          ls -lh "$APK"
 
-      - name: Upload installable APK
+          echo 'APK and AAB files verified.'
+          ls -lh "$APK" "$AAB"
+
+      - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
           name: AfroNaija-Boost-Android-APK
           path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload signed AAB for Google Play
+        uses: actions/upload-artifact@v4
+        with:
+          name: AfroNaija-Boost-Google-Play-AAB
+          path: ${{ env.PROJECT_DIR }}/build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 30
