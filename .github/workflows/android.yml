@@ -40,7 +40,7 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Extract Customer source ZIP
+      - name: Extract Customer source
         shell: bash
         run: |
           set -euo pipefail
@@ -65,10 +65,9 @@ jobs:
           PROJECT_DIR="$(dirname "$PUBSPEC")"
 
           test -f "$PROJECT_DIR/lib/main.dart"
-
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Customer project found: $PROJECT_DIR"
+          echo "Customer source extracted successfully."
 
       - name: Generate Android project
         working-directory: ${{ env.PROJECT_DIR }}
@@ -83,12 +82,10 @@ jobs:
           FIREBASE_FILE="firebase/google-services.json"
 
           if [ ! -f "$FIREBASE_FILE" ]; then
-            echo "ERROR: Customer Firebase configuration is missing:"
-            echo "$FIREBASE_FILE"
+            echo "ERROR: firebase/google-services.json is missing from Customer source."
             exit 1
           fi
 
-          mkdir -p android/app
           cp "$FIREBASE_FILE" android/app/google-services.json
 
           python3 - <<'PY'
@@ -96,11 +93,10 @@ jobs:
           import re
 
           settings = Path("android/settings.gradle.kts")
-          app_kts = Path("android/app/build.gradle.kts")
-          app_groovy = Path("android/app/build.gradle")
+          app = Path("android/app/build.gradle.kts")
 
-          if not settings.exists():
-              raise SystemExit("ERROR: settings.gradle.kts is missing.")
+          if not settings.exists() or not app.exists():
+              raise SystemExit("ERROR: Kotlin Gradle files are missing.")
 
           source = settings.read_text()
 
@@ -117,40 +113,25 @@ jobs:
 
               settings.write_text(source)
 
-          if app_kts.exists():
-              source = app_kts.read_text()
+          source = app.read_text()
 
-              if "com.google.gms.google-services" not in source:
-                  match = re.search(r'(?m)^plugins\s*\{', source)
-                  if not match:
-                      raise SystemExit("ERROR: App plugins block not found.")
+          if "com.google.gms.google-services" not in source:
+              match = re.search(r'(?m)^plugins\s*\{', source)
+              if not match:
+                  raise SystemExit("ERROR: App plugins block not found.")
 
-                  source = (
-                      source[:match.end()]
-                      + '\n    id("com.google.gms.google-services")'
-                      + source[match.end():]
-                  )
+              source = (
+                  source[:match.end()]
+                  + '\n    id("com.google.gms.google-services")'
+                  + source[match.end():]
+              )
 
-                  app_kts.write_text(source)
+              app.write_text(source)
 
-          elif app_groovy.exists():
-              source = app_groovy.read_text()
-
-              if "com.google.gms.google-services" not in source:
-                  source = (
-                      "apply plugin: 'com.google.gms.google-services'\n"
-                      + source
-                  )
-
-                  app_groovy.write_text(source)
-
-          else:
-              raise SystemExit("ERROR: App Gradle file is missing.")
-
-          print("Firebase Android configuration completed.")
+          print("Firebase configuration completed.")
           PY
 
-      - name: Configure Android manifest and compile SDK
+      - name: Configure Android manifest and SDK
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
@@ -163,9 +144,6 @@ jobs:
 
           manifest = Path("android/app/src/main/AndroidManifest.xml")
 
-          if not manifest.exists():
-              raise SystemExit("ERROR: Android manifest is missing.")
-
           ET.register_namespace(
               "android",
               "http://schemas.android.com/apk/res/android"
@@ -176,19 +154,15 @@ jobs:
           tree = ET.parse(manifest)
           root = tree.getroot()
 
-          permissions = [
+          for permission in (
               "android.permission.INTERNET",
               "android.permission.ACCESS_NETWORK_STATE",
               "android.permission.POST_NOTIFICATIONS"
-          ]
-
-          for permission in permissions:
-              exists = any(
+          ):
+              if not any(
                   item.get(ns + "name") == permission
                   for item in root.findall("uses-permission")
-              )
-
-              if not exists:
+              ):
                   ET.SubElement(
                       root,
                       "uses-permission",
@@ -196,9 +170,8 @@ jobs:
                   )
 
           application = root.find("application")
-
           if application is None:
-              raise SystemExit("ERROR: Android application element is missing.")
+              raise SystemExit("Android application element missing.")
 
           activity = next(
               (
@@ -209,7 +182,7 @@ jobs:
           )
 
           if activity is None:
-              raise SystemExit("ERROR: MainActivity was not found.")
+              raise SystemExit("MainActivity was not found.")
 
           callback_exists = any(
               (data := intent.find("data")) is not None
@@ -222,87 +195,49 @@ jobs:
               intent = ET.SubElement(activity, "intent-filter")
 
               ET.SubElement(
-                  intent,
-                  "action",
+                  intent, "action",
                   {ns + "name": "android.intent.action.VIEW"}
               )
 
               ET.SubElement(
-                  intent,
-                  "category",
+                  intent, "category",
                   {ns + "name": "android.intent.category.DEFAULT"}
               )
 
               ET.SubElement(
-                  intent,
-                  "category",
+                  intent, "category",
                   {ns + "name": "android.intent.category.BROWSABLE"}
               )
 
               ET.SubElement(
-                  intent,
-                  "data",
+                  intent, "data",
                   {
                       ns + "scheme": "afronaijaboost",
                       ns + "host": "login-callback"
                   }
               )
 
-          tree.write(
-              manifest,
-              encoding="utf-8",
-              xml_declaration=True
-          )
+          tree.write(manifest, encoding="utf-8", xml_declaration=True)
 
-          gradle_files = [
-              Path("android/app/build.gradle.kts"),
-              Path("android/app/build.gradle")
-          ]
-
-          gradle = next(
-              (item for item in gradle_files if item.exists()),
-              None
-          )
-
-          if gradle is None:
-              raise SystemExit("ERROR: App Gradle file is missing.")
-
+          gradle = Path("android/app/build.gradle.kts")
           source = gradle.read_text()
 
-          patterns = [
-              (
-                  r'(?m)^(\s*compileSdkVersion\s+)(?:flutter\.compileSdkVersion|\d+)',
-                  r'\g<1>36'
-              ),
-              (
-                  r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)',
-                  r'\g<1>36'
-              ),
-              (
-                  r'(?m)^(\s*compileSdk\s+)(?:flutter\.compileSdkVersion|\d+)',
-                  r'\g<1>36'
-              )
-          ]
+          source, count = re.subn(
+              r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)',
+              r'\g<1>36',
+              source,
+              count=1
+          )
 
-          for pattern, replacement in patterns:
-              source, count = re.subn(
-                  pattern,
-                  replacement,
-                  source,
-                  count=1
-              )
-
-              if count:
-                  break
-          else:
-              raise SystemExit("ERROR: Could not configure compile SDK 36.")
+          if not count:
+              raise SystemExit("Could not set compile SDK to 36.")
 
           gradle.write_text(source)
 
           print("Android manifest and compile SDK configured.")
           PY
 
-      - name: Enable Android notification desugaring
+      - name: Enable notification desugaring
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
@@ -312,77 +247,38 @@ jobs:
           from pathlib import Path
           import re
 
-          kts = Path("android/app/build.gradle.kts")
-          groovy = Path("android/app/build.gradle")
+          path = Path("android/app/build.gradle.kts")
+          source = path.read_text()
 
-          is_kts = kts.exists()
-          gradle = kts if is_kts else groovy
+          if "isCoreLibraryDesugaringEnabled" not in source:
+              match = re.search(r'compileOptions\s*\{', source)
 
-          if not gradle.exists():
-              raise SystemExit("ERROR: App Gradle file is missing.")
+              if not match:
+                  raise SystemExit("compileOptions block not found.")
 
-          source = gradle.read_text()
+              source = (
+                  source[:match.end()]
+                  + "\n        isCoreLibraryDesugaringEnabled = true"
+                  + source[match.end():]
+              )
 
-          if is_kts:
-              if "isCoreLibraryDesugaringEnabled" not in source:
-                  match = re.search(r'compileOptions\s*\{', source)
+          if "coreLibraryDesugaring(" not in source:
+              match = re.search(r'(?m)^dependencies\s*\{', source)
 
-                  if match:
-                      source = (
-                          source[:match.end()]
-                          + "\n        isCoreLibraryDesugaringEnabled = true"
-                          + source[match.end():]
-                      )
-                  else:
-                      raise SystemExit("ERROR: compileOptions block is missing.")
-
-              if "coreLibraryDesugaring(" not in source:
-                  match = re.search(r'(?m)^dependencies\s*\{', source)
-
-                  if match:
-                      source = (
-                          source[:match.end()]
-                          + '\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")'
-                          + source[match.end():]
-                      )
-                  else:
-                      source += """
+              if not match:
+                  source += """
           dependencies {
               coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
           }
           """
+              else:
+                  source = (
+                      source[:match.end()]
+                      + '\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")'
+                      + source[match.end():]
+                  )
 
-          else:
-              if "coreLibraryDesugaringEnabled true" not in source:
-                  match = re.search(r'compileOptions\s*\{', source)
-
-                  if match:
-                      source = (
-                          source[:match.end()]
-                          + "\n        coreLibraryDesugaringEnabled true"
-                          + source[match.end():]
-                      )
-                  else:
-                      raise SystemExit("ERROR: compileOptions block is missing.")
-
-              if "coreLibraryDesugaring " not in source:
-                  match = re.search(r'(?m)^dependencies\s*\{', source)
-
-                  if match:
-                      source = (
-                          source[:match.end()]
-                          + "\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'"
-                          + source[match.end():]
-                      )
-                  else:
-                      source += """
-          dependencies {
-              coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
-          }
-          """
-
-          gradle.write_text(source)
-
+          path.write_text(source)
           print("Notification desugaring configured.")
           PY
 
@@ -392,7 +288,7 @@ jobs:
           flutter pub get
           dart run flutter_launcher_icons
 
-      - name: Fix Android plugin compile SDK
+      - name: Fix plugin compile SDK
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
@@ -404,29 +300,21 @@ jobs:
 
           root = Path.home() / ".pub-cache" / "hosted"
 
-          if not root.exists():
-              raise SystemExit("ERROR: Flutter Pub cache was not found.")
-
-          targets = []
-
-          for package in (
+          packages = [
               "file_picker",
               "flutter_plugin_android_lifecycle"
-          ):
-              targets.extend(
-                  root.glob(f"**/{package}-*/android/build.gradle")
-              )
+          ]
 
-              targets.extend(
-                  root.glob(f"**/{package}-*/android/build.gradle.kts")
-              )
+          files = []
 
-          targets = sorted(set(targets))
+          for package in packages:
+              files.extend(root.glob(f"**/{package}-*/android/build.gradle"))
+              files.extend(root.glob(f"**/{package}-*/android/build.gradle.kts"))
 
-          if not targets:
-              raise SystemExit("ERROR: Required Android plugin Gradle files not found.")
+          if not files:
+              raise SystemExit("Required Android plugin Gradle files not found.")
 
-          for path in targets:
+          for path in set(files):
               source = path.read_text()
 
               patterns = [
@@ -444,22 +332,19 @@ jobs:
                       source,
                       count=1
                   )
-
                   if count:
                       changed = True
                       break
 
               if not changed:
-                  raise SystemExit(
-                      "ERROR: Could not update plugin compile SDK: " + str(path)
-                  )
+                  raise SystemExit("Could not update plugin SDK: " + str(path))
 
               path.write_text(source)
 
-          print("Android plugin compile SDK configured.")
+          print("Plugin compile SDK configured.")
           PY
 
-      - name: Verify GitHub secrets
+      - name: Check required GitHub secrets
         shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -502,10 +387,10 @@ jobs:
                   validate=True
               )
           except Exception:
-              raise SystemExit("ERROR: Android keystore Base64 is invalid.")
+              raise SystemExit("Android keystore Base64 is invalid.")
 
           if not data:
-              raise SystemExit("ERROR: Android keystore is empty.")
+              raise SystemExit("Android keystore is empty.")
 
           Path("android/upload-keystore.jks").write_bytes(data)
 
@@ -544,33 +429,31 @@ jobs:
           import re
 
           path = Path("android/app/build.gradle.kts")
-
-          if not path.exists():
-              raise SystemExit("ERROR: Expected build.gradle.kts is missing.")
-
           source = path.read_text()
 
+          # Correct Kotlin import. Never use java.util.Properties().
+          if "import java.util.Properties" not in source:
+              source = "import java.util.Properties\n" + source
+
           declaration = """
-          val keystoreProperties = java.util.Properties()
+          val keystoreProperties = Properties()
           val keystorePropertiesFile = rootProject.file("key.properties")
+
           if (!keystorePropertiesFile.exists()) {
               throw GradleException("Release signing properties are missing.")
           }
+
           keystoreProperties.load(keystorePropertiesFile.inputStream())
 
           """
 
-          if "val keystoreProperties = java.util.Properties()" not in source:
+          if "val keystoreProperties = Properties()" not in source:
               match = re.search(r'(?m)^android\s*\{', source)
 
               if not match:
-                  raise SystemExit("ERROR: Android Gradle block not found.")
+                  raise SystemExit("Android Gradle block not found.")
 
-              source = (
-                  source[:match.start()]
-                  + declaration
-                  + source[match.start():]
-              )
+              source = source[:match.start()] + declaration + source[match.start():]
 
           def find_block(text, pattern):
               match = re.search(pattern, text, re.MULTILINE)
@@ -586,22 +469,21 @@ jobs:
                       depth += 1
                   elif text[index] == "}":
                       depth -= 1
-
                       if depth == 0:
                           return opening, index
 
-              raise SystemExit("ERROR: Invalid Gradle block.")
+              raise SystemExit("Invalid Gradle block.")
 
           android = find_block(source, r'^\s*android\s*\{')
 
           if not android:
-              raise SystemExit("ERROR: Android block not found.")
+              raise SystemExit("Android block not found.")
 
           a_open, a_close = android
           android_content = source[a_open + 1:a_close]
 
           if 'create("release")' not in android_content:
-              signing = """
+              android_content = """
               signingConfigs {
                   create("release") {
                       keyAlias = keystoreProperties["keyAlias"] as String
@@ -610,9 +492,7 @@ jobs:
                       storePassword = keystoreProperties["storePassword"] as String
                   }
               }
-
-          """
-              android_content = signing + android_content
+          """ + android_content
 
           build_types = find_block(
               android_content,
@@ -637,7 +517,7 @@ jobs:
               )
 
               if not release:
-                  raise SystemExit("ERROR: Release build type not found.")
+                  raise SystemExit("Release build type not found.")
 
               r_open, r_close = release
               release_content = build_content[r_open + 1:r_close]
@@ -672,7 +552,7 @@ jobs:
 
           path.write_text(source)
 
-          print("Customer Gradle release signing configured.")
+          print("Customer release signing configured correctly.")
           PY
 
       - name: Analyze Customer app
@@ -709,27 +589,22 @@ jobs:
           AAB="build/app/outputs/bundle/release/app-release.aab"
 
           test -s "$APK" || {
-            echo "ERROR: Customer APK was not generated."
+            echo "Customer APK was not generated."
             exit 1
           }
 
           test -s "$AAB" || {
-            echo "ERROR: Customer AAB was not generated."
+            echo "Customer AAB was not generated."
             exit 1
           }
 
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
 
-          test -n "$APKSIGNER" || {
-            echo "ERROR: apksigner was not found."
-            exit 1
-          }
-
+          test -n "$APKSIGNER"
           "$APKSIGNER" verify "$APK"
           jarsigner -verify "$AAB"
 
           ls -lh "$APK" "$AAB"
-
           echo "Customer APK and AAB verified."
 
       - name: Upload Customer APK and AAB
