@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: afronaija-admin-android-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build Admin APK and AAB
@@ -36,16 +40,17 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Extract Admin source ZIP
+      - name: Extract Admin source
         shell: bash
         run: |
           set -euo pipefail
+
           ZIP_FILE="AfroNaija_Boost_Admin_App_Source_FIXED.zip"
 
-          test -f "$ZIP_FILE" || {
+          if [ ! -f "$ZIP_FILE" ]; then
             echo "ERROR: Admin source ZIP is missing."
             exit 1
-          }
+          fi
 
           rm -rf admin-app
           unzip -oq "$ZIP_FILE" -d .
@@ -54,13 +59,12 @@ jobs:
           test -f admin-app/lib/main.dart
 
           echo "Admin source extracted successfully."
-          sha256sum admin-app/lib/main.dart
 
       - name: Generate Android project
         working-directory: admin-app
         run: flutter create --platforms=android --org com.afronaija .
 
-      - name: Configure Android SDK and internet permission
+      - name: Configure Android
         working-directory: admin-app
         shell: bash
         run: |
@@ -68,38 +72,46 @@ jobs:
 
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           kts = Path("android/app/build.gradle.kts")
           groovy = Path("android/app/build.gradle")
 
-          if kts.exists():
-              source = kts.read_text()
-              source = source.replace(
-                  "compileSdk = flutter.compileSdkVersion",
-                  "compileSdk = 36"
-              )
-              kts.write_text(source)
-          elif groovy.exists():
-              source = groovy.read_text()
-              source = source.replace(
-                  "compileSdkVersion flutter.compileSdkVersion",
-                  "compileSdkVersion 36"
-              )
-              groovy.write_text(source)
-          else:
+          gradle = kts if kts.exists() else groovy
+
+          if not gradle.exists():
               raise SystemExit("Android Gradle file is missing.")
+
+          source = gradle.read_text()
+
+          patterns = [
+              (r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)', r'\g<1>36'),
+              (r'(?m)^(\s*compileSdkVersion\s+)(?:flutter\.compileSdkVersion|\d+)', r'\g<1>36'),
+              (r'(?m)^(\s*compileSdk\s+)(?:flutter\.compileSdkVersion|\d+)', r'\g<1>36')
+          ]
+
+          for pattern, replacement in patterns:
+              source, count = re.subn(pattern, replacement, source, count=1)
+              if count:
+                  break
+          else:
+              raise SystemExit("Could not set Android compile SDK to 36.")
+
+          gradle.write_text(source)
 
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           source = manifest.read_text()
 
           if "android.permission.INTERNET" not in source:
-              source = source.replace(
-                  '<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
-                  '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
-                  '    <uses-permission android:name="android.permission.INTERNET"/>'
+              source = re.sub(
+                  r'(<manifest\b[^>]*>)',
+                  r'\1\n    <uses-permission android:name="android.permission.INTERNET"/>',
+                  source,
+                  count=1
               )
 
           manifest.write_text(source)
+
           print("Android configuration completed.")
           PY
 
@@ -109,7 +121,7 @@ jobs:
           flutter pub get
           dart run flutter_launcher_icons
 
-      - name: Fix file_picker compile SDK
+      - name: Fix plugin compile SDK
         working-directory: admin-app
         shell: bash
         run: |
@@ -120,36 +132,38 @@ jobs:
           import re
 
           root = Path.home() / ".pub-cache" / "hosted"
+
+          packages = [
+              "file_picker",
+              "flutter_plugin_android_lifecycle"
+          ]
+
           files = []
 
-          for package in ("file_picker", "flutter_plugin_android_lifecycle"):
+          for package in packages:
               files.extend(root.glob(f"**/{package}-*/android/build.gradle"))
               files.extend(root.glob(f"**/{package}-*/android/build.gradle.kts"))
 
           for path in set(files):
               source = path.read_text()
-              updated = re.sub(
-                  r'compileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)',
-                  'compileSdkVersion 36',
-                  source
-              )
-              updated = re.sub(
-                  r'compileSdk\s*=\s*(?:flutter\.compileSdkVersion|\d+)',
-                  'compileSdk = 36',
-                  updated
-              )
-              updated = re.sub(
-                  r'compileSdk\s+(?:flutter\.compileSdkVersion|\d+)',
-                  'compileSdk 36',
-                  updated
-              )
 
-              path.write_text(updated)
+              patterns = [
+                  r'(?m)^(\s*compileSdkVersion\s+)(?:flutter\.compileSdkVersion|\d+)',
+                  r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)',
+                  r'(?m)^(\s*compileSdk\s+)(?:flutter\.compileSdkVersion|\d+)'
+              ]
+
+              for pattern in patterns:
+                  source, count = re.subn(pattern, r'\g<1>36', source, count=1)
+                  if count:
+                      break
+
+              path.write_text(source)
 
           print("Plugin compile SDK adjustment completed.")
           PY
 
-      - name: Check required GitHub secrets
+      - name: Check required secrets
         shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -187,38 +201,40 @@ jobs:
           from pathlib import Path
 
           try:
-              keystore = base64.b64decode(
+              data = base64.b64decode(
                   os.environ["ANDROID_KEYSTORE_BASE64"],
                   validate=True
               )
           except Exception:
               raise SystemExit("ERROR: Android keystore Base64 is invalid.")
 
-          if not keystore:
+          if not data:
               raise SystemExit("ERROR: Android keystore is empty.")
 
-          Path("android/upload-keystore.jks").write_bytes(keystore)
+          Path("android/upload-keystore.jks").write_bytes(data)
 
           def escape(value):
               value = value.replace("\\", "\\\\")
               value = value.replace("\n", "").replace("\r", "")
               value = value.replace(":", "\\:").replace("=", "\\=")
+
               if value.startswith((" ", "#", "!")):
                   value = "\\" + value
+
               return value
 
           properties = [
               "storeFile=upload-keystore.jks",
               "storePassword=" + escape(os.environ["ANDROID_KEYSTORE_PASSWORD"]),
               "keyAlias=" + escape(os.environ["ANDROID_KEY_ALIAS"]),
-              "keyPassword=" + escape(os.environ["ANDROID_KEY_PASSWORD"]),
+              "keyPassword=" + escape(os.environ["ANDROID_KEY_PASSWORD"])
           ]
 
           Path("android/key.properties").write_text(
               "\n".join(properties) + "\n"
           )
 
-          print("Signing key prepared.")
+          print("Android signing key prepared.")
           PY
 
       - name: Configure Gradle release signing
@@ -234,45 +250,56 @@ jobs:
           path = Path("android/app/build.gradle.kts")
 
           if not path.exists():
-              raise SystemExit("ERROR: Expected build.gradle.kts is missing.")
+              raise SystemExit("ERROR: build.gradle.kts is missing.")
 
           source = path.read_text()
 
+          # Correct Kotlin import. Do not use java.util.Properties().
+          if "import java.util.Properties" not in source:
+              source = "import java.util.Properties\n" + source
+
           declaration = """
-          val keystoreProperties = java.util.Properties()
+          val keystoreProperties = Properties()
           val keystorePropertiesFile = rootProject.file("key.properties")
+
           if (!keystorePropertiesFile.exists()) {
               throw GradleException("Release signing properties are missing.")
           }
+
           keystoreProperties.load(keystorePropertiesFile.inputStream())
 
           """
 
-          if "val keystoreProperties = java.util.Properties()" not in source:
+          if "val keystoreProperties = Properties()" not in source:
               match = re.search(r'(?m)^android\s*\{', source)
+
               if not match:
                   raise SystemExit("ERROR: Android Gradle block not found.")
+
               source = source[:match.start()] + declaration + source[match.start():]
 
           def find_block(text, pattern):
               match = re.search(pattern, text, re.MULTILINE)
+
               if not match:
                   return None
 
               opening = text.find("{", match.start(), match.end() + 1)
               depth = 0
 
-              for i in range(opening, len(text)):
-                  if text[i] == "{":
+              for index in range(opening, len(text)):
+                  if text[index] == "{":
                       depth += 1
-                  elif text[i] == "}":
+                  elif text[index] == "}":
                       depth -= 1
+
                       if depth == 0:
-                          return opening, i
+                          return opening, index
 
               raise SystemExit("ERROR: Invalid Gradle block.")
 
           android = find_block(source, r'^\s*android\s*\{')
+
           if not android:
               raise SystemExit("ERROR: Android block not found.")
 
@@ -350,8 +377,20 @@ jobs:
           )
 
           path.write_text(source)
-          print("Gradle release signing configured.")
+
+          print("Corrected Gradle release signing configuration.")
           PY
+
+      - name: Verify Supabase configuration
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_URL"
+          test -n "$SUPABASE_ANON_KEY"
+          echo "Supabase secrets are present."
 
       - name: Analyze Admin app
         working-directory: admin-app
@@ -386,16 +425,28 @@ jobs:
           APK="build/app/outputs/flutter-apk/app-release.apk"
           AAB="build/app/outputs/bundle/release/app-release.aab"
 
-          test -s "$APK"
-          test -s "$AAB"
+          test -s "$APK" || {
+            echo "ERROR: Admin APK was not generated."
+            exit 1
+          }
+
+          test -s "$AAB" || {
+            echo "ERROR: Admin AAB was not generated."
+            exit 1
+          }
 
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-          test -n "$APKSIGNER"
+
+          test -n "$APKSIGNER" || {
+            echo "ERROR: apksigner was not found."
+            exit 1
+          }
 
           "$APKSIGNER" verify "$APK"
           jarsigner -verify "$AAB"
 
           ls -lh "$APK" "$AAB"
+          echo "Both Admin build files verified."
 
       - name: Upload Admin APK and AAB
         uses: actions/upload-artifact@v4
