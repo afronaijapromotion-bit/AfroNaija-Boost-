@@ -1,5 +1,5 @@
 
-name: Build AfroNaija Boost Admin
+name: Build Admin APK and AAB
 
 on:
   workflow_dispatch:
@@ -47,16 +47,17 @@ jobs:
 
           ZIP_FILE="AfroNaija_Boost_Admin_App_Source_FIXED.zip"
 
-          if [ ! -f "$ZIP_FILE" ]; then
+          test -f "$ZIP_FILE" || {
             echo "ERROR: Admin source ZIP is missing."
             exit 1
-          fi
+          }
 
           rm -rf admin-app
           unzip -oq "$ZIP_FILE" -d .
 
           test -f admin-app/pubspec.yaml
           test -f admin-app/lib/main.dart
+          test -f admin-app/firebase/google-services.json
 
           echo "Admin source extracted successfully."
 
@@ -64,7 +65,60 @@ jobs:
         working-directory: admin-app
         run: flutter create --platforms=android --org com.afronaija .
 
-      - name: Configure Android
+      - name: Configure Firebase push notifications
+        working-directory: admin-app
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cp firebase/google-services.json android/app/google-services.json
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          settings = Path("android/settings.gradle.kts")
+          app = Path("android/app/build.gradle.kts")
+
+          if not settings.exists() or not app.exists():
+              raise SystemExit("Kotlin Gradle files are missing.")
+
+          source = settings.read_text()
+
+          if "com.google.gms.google-services" not in source:
+              match = re.search(r'(?m)^plugins\s*\{', source)
+
+              if not match:
+                  raise SystemExit("Settings plugins block not found.")
+
+              source = (
+                  source[:match.end()]
+                  + '\n    id("com.google.gms.google-services") version "4.4.2" apply false'
+                  + source[match.end():]
+              )
+
+              settings.write_text(source)
+
+          source = app.read_text()
+
+          if "com.google.gms.google-services" not in source:
+              match = re.search(r'(?m)^plugins\s*\{', source)
+
+              if not match:
+                  raise SystemExit("App plugins block not found.")
+
+              source = (
+                  source[:match.end()]
+                  + '\n    id("com.google.gms.google-services")'
+                  + source[match.end():]
+              )
+
+              app.write_text(source)
+
+          print("Firebase plugin and Admin configuration installed.")
+          PY
+
+      - name: Configure Android SDK and internet permission
         working-directory: admin-app
         shell: bash
         run: |
@@ -74,28 +128,18 @@ jobs:
           from pathlib import Path
           import re
 
-          kts = Path("android/app/build.gradle.kts")
-          groovy = Path("android/app/build.gradle")
-
-          gradle = kts if kts.exists() else groovy
-
-          if not gradle.exists():
-              raise SystemExit("Android Gradle file is missing.")
-
+          gradle = Path("android/app/build.gradle.kts")
           source = gradle.read_text()
 
-          patterns = [
-              (r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)', r'\g<1>36'),
-              (r'(?m)^(\s*compileSdkVersion\s+)(?:flutter\.compileSdkVersion|\d+)', r'\g<1>36'),
-              (r'(?m)^(\s*compileSdk\s+)(?:flutter\.compileSdkVersion|\d+)', r'\g<1>36')
-          ]
+          source, count = re.subn(
+              r'(?m)^(\s*compileSdk\s*=\s*)(?:flutter\.compileSdkVersion|\d+)',
+              r'\g<1>36',
+              source,
+              count=1
+          )
 
-          for pattern, replacement in patterns:
-              source, count = re.subn(pattern, replacement, source, count=1)
-              if count:
-                  break
-          else:
-              raise SystemExit("Could not set Android compile SDK to 36.")
+          if not count:
+              raise SystemExit("Could not set compile SDK to 36.")
 
           gradle.write_text(source)
 
@@ -111,8 +155,54 @@ jobs:
               )
 
           manifest.write_text(source)
+          print("Android SDK and internet permission configured.")
+          PY
 
-          print("Android configuration completed.")
+      - name: Enable notification core library desugaring
+        working-directory: admin-app
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("android/app/build.gradle.kts")
+          source = path.read_text()
+
+          # Enable Java 8+ API desugaring in Android compile options.
+          if "isCoreLibraryDesugaringEnabled" not in source:
+              match = re.search(r'compileOptions\s*\{', source)
+
+              if not match:
+                  raise SystemExit("Android compileOptions block not found.")
+
+              source = (
+                  source[:match.end()]
+                  + "\n        isCoreLibraryDesugaringEnabled = true"
+                  + source[match.end():]
+              )
+
+          # Add the required desugaring library dependency.
+          if "coreLibraryDesugaring(" not in source:
+              match = re.search(r'(?m)^dependencies\s*\{', source)
+
+              if not match:
+                  source += """
+          dependencies {
+              coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+          }
+          """
+              else:
+                  source = (
+                      source[:match.end()]
+                      + '\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")'
+                      + source[match.end():]
+                  )
+
+          path.write_text(source)
+          print("Notification desugaring enabled successfully.")
           PY
 
       - name: Install Flutter dependencies
@@ -154,13 +244,19 @@ jobs:
               ]
 
               for pattern in patterns:
-                  source, count = re.subn(pattern, r'\g<1>36', source, count=1)
+                  source, count = re.subn(
+                      pattern,
+                      r'\g<1>36',
+                      source,
+                      count=1
+                  )
+
                   if count:
                       break
 
               path.write_text(source)
 
-          print("Plugin compile SDK adjustment completed.")
+          print("Plugin compile SDK configuration completed.")
           PY
 
       - name: Check required secrets
@@ -182,7 +278,7 @@ jobs:
           test -n "$ANDROID_KEY_ALIAS" || { echo "Missing ANDROID_KEY_ALIAS"; exit 1; }
           test -n "$ANDROID_KEY_PASSWORD" || { echo "Missing ANDROID_KEY_PASSWORD"; exit 1; }
 
-          echo "All required secrets are present."
+          echo "Required secrets are present."
 
       - name: Prepare Android signing key
         working-directory: admin-app
@@ -206,10 +302,10 @@ jobs:
                   validate=True
               )
           except Exception:
-              raise SystemExit("ERROR: Android keystore Base64 is invalid.")
+              raise SystemExit("Invalid Android keystore Base64.")
 
           if not data:
-              raise SystemExit("ERROR: Android keystore is empty.")
+              raise SystemExit("Android keystore is empty.")
 
           Path("android/upload-keystore.jks").write_bytes(data)
 
@@ -234,7 +330,7 @@ jobs:
               "\n".join(properties) + "\n"
           )
 
-          print("Android signing key prepared.")
+          print("Admin signing key prepared.")
           PY
 
       - name: Configure Gradle release signing
@@ -248,13 +344,8 @@ jobs:
           import re
 
           path = Path("android/app/build.gradle.kts")
-
-          if not path.exists():
-              raise SystemExit("ERROR: build.gradle.kts is missing.")
-
           source = path.read_text()
 
-          # Correct Kotlin import. Do not use java.util.Properties().
           if "import java.util.Properties" not in source:
               source = "import java.util.Properties\n" + source
 
@@ -274,7 +365,7 @@ jobs:
               match = re.search(r'(?m)^android\s*\{', source)
 
               if not match:
-                  raise SystemExit("ERROR: Android Gradle block not found.")
+                  raise SystemExit("Android Gradle block not found.")
 
               source = source[:match.start()] + declaration + source[match.start():]
 
@@ -296,12 +387,12 @@ jobs:
                       if depth == 0:
                           return opening, index
 
-              raise SystemExit("ERROR: Invalid Gradle block.")
+              raise SystemExit("Invalid Gradle block.")
 
           android = find_block(source, r'^\s*android\s*\{')
 
           if not android:
-              raise SystemExit("ERROR: Android block not found.")
+              raise SystemExit("Android block not found.")
 
           a_open, a_close = android
           android_content = source[a_open + 1:a_close]
@@ -343,7 +434,7 @@ jobs:
               )
 
               if not release:
-                  raise SystemExit("ERROR: Release build type not found.")
+                  raise SystemExit("Release build type not found.")
 
               r_open, r_close = release
               release_content = build_content[r_open + 1:r_close]
@@ -377,20 +468,8 @@ jobs:
           )
 
           path.write_text(source)
-
-          print("Corrected Gradle release signing configuration.")
+          print("Admin release signing configured.")
           PY
-
-      - name: Verify Supabase configuration
-        shell: bash
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: |
-          set -euo pipefail
-          test -n "$SUPABASE_URL"
-          test -n "$SUPABASE_ANON_KEY"
-          echo "Supabase secrets are present."
 
       - name: Analyze Admin app
         working-directory: admin-app
@@ -425,28 +504,17 @@ jobs:
           APK="build/app/outputs/flutter-apk/app-release.apk"
           AAB="build/app/outputs/bundle/release/app-release.aab"
 
-          test -s "$APK" || {
-            echo "ERROR: Admin APK was not generated."
-            exit 1
-          }
-
-          test -s "$AAB" || {
-            echo "ERROR: Admin AAB was not generated."
-            exit 1
-          }
+          test -s "$APK"
+          test -s "$AAB"
 
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
 
-          test -n "$APKSIGNER" || {
-            echo "ERROR: apksigner was not found."
-            exit 1
-          }
-
+          test -n "$APKSIGNER"
           "$APKSIGNER" verify "$APK"
           jarsigner -verify "$AAB"
 
           ls -lh "$APK" "$AAB"
-          echo "Both Admin build files verified."
+          echo "Admin APK and AAB verified."
 
       - name: Upload Admin APK and AAB
         uses: actions/upload-artifact@v4
