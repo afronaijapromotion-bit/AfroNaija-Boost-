@@ -3,14 +3,10 @@ name: AfroNaija Boost Customer iOS
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - "AfroNaija_Boost_Final_Source_FIXED.zip"
-      - ".github/workflows/ios.yml"
 
 jobs:
   build-ios:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
@@ -19,11 +15,14 @@ jobs:
       - name: Extract Customer source
         run: |
           unzip -q AfroNaija_Boost_Final_Source_FIXED.zip -d "$RUNNER_TEMP/customer"
-          PROJECT_DIR=$(find "$RUNNER_TEMP/customer" -name pubspec.yaml -printf '%h\n' | head -n 1)
+
+          PROJECT_DIR=$(find "$RUNNER_TEMP/customer" -name pubspec.yaml -print -quit | sed 's|/pubspec.yaml$||')
+
           if [ -z "$PROJECT_DIR" ]; then
             echo "Could not find pubspec.yaml"
             exit 1
           fi
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Set up Flutter
@@ -33,8 +32,7 @@ jobs:
 
       - name: Generate iOS project
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          flutter create --platforms=ios --org com.afronaija .
+        run: flutter create --platforms=ios --org com.afronaija .
 
       - name: Install dependencies
         working-directory: ${{ env.PROJECT_DIR }}
@@ -45,8 +43,8 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          test -n "$SUPABASE_URL" || (echo "SUPABASE_URL secret is missing" && exit 1)
-          test -n "$SUPABASE_ANON_KEY" || (echo "SUPABASE_ANON_KEY secret is missing" && exit 1)
+          test -n "$SUPABASE_URL" || exit 1
+          test -n "$SUPABASE_ANON_KEY" || exit 1
 
       - name: Build physical iPhone release archive
         working-directory: ${{ env.PROJECT_DIR }}
@@ -58,26 +56,23 @@ jobs:
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
             --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
 
-      - name: Verify iOS archive
+      - name: Verify archive
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           ARCHIVE=$(find build/ios/archive -maxdepth 1 -name "*.xcarchive" -print -quit)
+
           if [ -z "$ARCHIVE" ]; then
             echo "iOS archive was not created"
             exit 1
           fi
-          echo "IOS_ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
-          echo "Archive created: $ARCHIVE"
 
-      - name: Package iOS archive
-        run: |
           ditto -c -k --sequesterRsrc --keepParent \
-            "$IOS_ARCHIVE" \
-            "$RUNNER_TEMP/AfroNaija-Boost-Customer-iOS-Unsigned-Archive.zip"
+            "$ARCHIVE" \
+            "$RUNNER_TEMP/AfroNaija-Boost-Customer-iOS-Archive.zip"
 
       - name: Upload iOS archive
         uses: actions/upload-artifact@v4
         with:
-          name: AfroNaija-Boost-Customer-iOS-Unsigned-Archive
-          path: ${{ runner.temp }}/AfroNaija-Boost-Customer-iOS-Unsigned-Archive.zip
+          name: AfroNaija-Boost-Customer-iOS-Archive
+          path: ${{ runner.temp }}/AfroNaija-Boost-Customer-iOS-Archive.zip
           retention-days: 14
