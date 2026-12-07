@@ -1,94 +1,408 @@
 
-      - name: Configure Firebase Android app
+name: Build AfroNaija Boost Admin
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'AfroNaija_Boost_Admin_App_Source_FIXED.zip'
+      - '.github/workflows/admin-android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Admin APK and AAB
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Extract Admin source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_FILE="AfroNaija_Boost_Admin_App_Source_FIXED.zip"
+
+          test -f "$ZIP_FILE" || {
+            echo "ERROR: Admin source ZIP is missing."
+            exit 1
+          }
+
+          rm -rf admin-app
+          unzip -oq "$ZIP_FILE" -d .
+
+          test -f admin-app/pubspec.yaml
+          test -f admin-app/lib/main.dart
+
+          echo "Admin source extracted successfully."
+          sha256sum admin-app/lib/main.dart
+
+      - name: Generate Android project
+        working-directory: admin-app
+        run: flutter create --platforms=android --org com.afronaija .
+
+      - name: Configure Android SDK and internet permission
         working-directory: admin-app
         shell: bash
         run: |
           set -euo pipefail
 
-          mkdir -p android/app firebase
+          python3 - <<'PY'
+          from pathlib import Path
 
-          cat > firebase/google-services.json <<'FIREBASE'
-          {
-            "project_info": {
-              "project_number": "770193846828",
-              "project_id": "afronaija-boost-dafa4",
-              "storage_bucket": "afronaija-boost-dafa4.firebasestorage.app"
-            },
-            "client": [
-              {
-                "client_info": {
-                  "mobilesdk_app_id": "1:770193846828:android:6e92a1b128acc95a751789",
-                  "android_client_info": {
-                    "package_name": "com.afronaija.afronaija_boost_admin"
-                  }
-                },
-                "oauth_client": [],
-                "api_key": [
-                  {
-                    "current_key": "AIzaSyCVQ11rw6Xud4m3UUJcl5m3OfaXX7suBjI"
-                  }
-                ],
-                "services": {
-                  "appinvite_service": {
-                    "other_platform_oauth_client": []
-                  }
-                }
-              }
-            ],
-            "configuration_version": "1"
-          }
-          FIREBASE
+          kts = Path("android/app/build.gradle.kts")
+          groovy = Path("android/app/build.gradle")
 
-          cp firebase/google-services.json android/app/google-services.json
+          if kts.exists():
+              source = kts.read_text()
+              source = source.replace(
+                  "compileSdk = flutter.compileSdkVersion",
+                  "compileSdk = 36"
+              )
+              kts.write_text(source)
+          elif groovy.exists():
+              source = groovy.read_text()
+              source = source.replace(
+                  "compileSdkVersion flutter.compileSdkVersion",
+                  "compileSdkVersion 36"
+              )
+              groovy.write_text(source)
+          else:
+              raise SystemExit("Android Gradle file is missing.")
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          source = manifest.read_text()
+
+          if "android.permission.INTERNET" not in source:
+              source = source.replace(
+                  '<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
+                  '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                  '    <uses-permission android:name="android.permission.INTERNET"/>'
+              )
+
+          manifest.write_text(source)
+          print("Android configuration completed.")
+          PY
+
+      - name: Install Flutter dependencies
+        working-directory: admin-app
+        run: |
+          flutter pub get
+          dart run flutter_launcher_icons
+
+      - name: Fix file_picker compile SDK
+        working-directory: admin-app
+        shell: bash
+        run: |
+          set -euo pipefail
 
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          settings = Path("android/settings.gradle.kts")
-          app = Path("android/app/build.gradle.kts")
+          root = Path.home() / ".pub-cache" / "hosted"
+          files = []
 
-          if not settings.exists() or not app.exists():
-              raise SystemExit("Expected Kotlin Gradle files were not generated.")
+          for package in ("file_picker", "flutter_plugin_android_lifecycle"):
+              files.extend(root.glob(f"**/{package}-*/android/build.gradle"))
+              files.extend(root.glob(f"**/{package}-*/android/build.gradle.kts"))
 
-          s = settings.read_text()
-          if "com.google.gms.google-services" not in s:
-              s = re.sub(
-                  r'(?m)^plugins\s*\{',
-                  'plugins {\n    id("com.google.gms.google-services") version "4.4.2" apply false',
-                  s,
-                  count=1
+          for path in set(files):
+              source = path.read_text()
+              updated = re.sub(
+                  r'compileSdkVersion\s+(?:flutter\.compileSdkVersion|\d+)',
+                  'compileSdkVersion 36',
+                  source
               )
-              settings.write_text(s)
-
-          s = app.read_text()
-          if 'id("com.google.gms.google-services")' not in s:
-              s = re.sub(
-                  r'(?m)^plugins\s*\{',
-                  'plugins {\n    id("com.google.gms.google-services")',
-                  s,
-                  count=1
+              updated = re.sub(
+                  r'compileSdk\s*=\s*(?:flutter\.compileSdkVersion|\d+)',
+                  'compileSdk = 36',
+                  updated
               )
-              app.write_text(s)
-
-          manifest = Path("android/app/src/main/AndroidManifest.xml")
-          m = manifest.read_text()
-          if "android.permission.POST_NOTIFICATIONS" not in m:
-              m = m.replace(
-                  "<manifest ",
-                  '<manifest \n    android:usesCleartextTraffic="false" ',
-                  1
+              updated = re.sub(
+                  r'compileSdk\s+(?:flutter\.compileSdkVersion|\d+)',
+                  'compileSdk 36',
+                  updated
               )
-              m = re.sub(
-                  r'(<manifest[^>]*>)',
-                  r'\1\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',
-                  m,
-                  count=1
-              )
-              manifest.write_text(m)
 
-          print("Admin Firebase configuration installed.")
+              path.write_text(updated)
+
+          print("Plugin compile SDK adjustment completed.")
           PY
 
-          test -s android/app/google-services.json
-          echo "Firebase configuration verified."
+      - name: Check required GitHub secrets
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          test -n "$SUPABASE_URL" || { echo "Missing SUPABASE_URL"; exit 1; }
+          test -n "$SUPABASE_ANON_KEY" || { echo "Missing SUPABASE_ANON_KEY"; exit 1; }
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "Missing ANDROID_KEYSTORE_BASE64"; exit 1; }
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "Missing ANDROID_KEYSTORE_PASSWORD"; exit 1; }
+          test -n "$ANDROID_KEY_ALIAS" || { echo "Missing ANDROID_KEY_ALIAS"; exit 1; }
+          test -n "$ANDROID_KEY_PASSWORD" || { echo "Missing ANDROID_KEY_PASSWORD"; exit 1; }
+
+          echo "All required secrets are present."
+
+      - name: Prepare Android signing key
+        working-directory: admin-app
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import base64
+          from pathlib import Path
+
+          try:
+              keystore = base64.b64decode(
+                  os.environ["ANDROID_KEYSTORE_BASE64"],
+                  validate=True
+              )
+          except Exception:
+              raise SystemExit("ERROR: Android keystore Base64 is invalid.")
+
+          if not keystore:
+              raise SystemExit("ERROR: Android keystore is empty.")
+
+          Path("android/upload-keystore.jks").write_bytes(keystore)
+
+          def escape(value):
+              value = value.replace("\\", "\\\\")
+              value = value.replace("\n", "").replace("\r", "")
+              value = value.replace(":", "\\:").replace("=", "\\=")
+              if value.startswith((" ", "#", "!")):
+                  value = "\\" + value
+              return value
+
+          properties = [
+              "storeFile=upload-keystore.jks",
+              "storePassword=" + escape(os.environ["ANDROID_KEYSTORE_PASSWORD"]),
+              "keyAlias=" + escape(os.environ["ANDROID_KEY_ALIAS"]),
+              "keyPassword=" + escape(os.environ["ANDROID_KEY_PASSWORD"]),
+          ]
+
+          Path("android/key.properties").write_text(
+              "\n".join(properties) + "\n"
+          )
+
+          print("Signing key prepared.")
+          PY
+
+      - name: Configure Gradle release signing
+        working-directory: admin-app
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("android/app/build.gradle.kts")
+
+          if not path.exists():
+              raise SystemExit("ERROR: Expected build.gradle.kts is missing.")
+
+          source = path.read_text()
+
+          declaration = """
+          val keystoreProperties = java.util.Properties()
+          val keystorePropertiesFile = rootProject.file("key.properties")
+          if (!keystorePropertiesFile.exists()) {
+              throw GradleException("Release signing properties are missing.")
+          }
+          keystoreProperties.load(keystorePropertiesFile.inputStream())
+
+          """
+
+          if "val keystoreProperties = java.util.Properties()" not in source:
+              match = re.search(r'(?m)^android\s*\{', source)
+              if not match:
+                  raise SystemExit("ERROR: Android Gradle block not found.")
+              source = source[:match.start()] + declaration + source[match.start():]
+
+          def find_block(text, pattern):
+              match = re.search(pattern, text, re.MULTILINE)
+              if not match:
+                  return None
+
+              opening = text.find("{", match.start(), match.end() + 1)
+              depth = 0
+
+              for i in range(opening, len(text)):
+                  if text[i] == "{":
+                      depth += 1
+                  elif text[i] == "}":
+                      depth -= 1
+                      if depth == 0:
+                          return opening, i
+
+              raise SystemExit("ERROR: Invalid Gradle block.")
+
+          android = find_block(source, r'^\s*android\s*\{')
+          if not android:
+              raise SystemExit("ERROR: Android block not found.")
+
+          a_open, a_close = android
+          android_content = source[a_open + 1:a_close]
+
+          if 'create("release")' not in android_content:
+              signing = """
+              signingConfigs {
+                  create("release") {
+                      keyAlias = keystoreProperties["keyAlias"] as String
+                      keyPassword = keystoreProperties["keyPassword"] as String
+                      storeFile = rootProject.file(keystoreProperties["storeFile"] as String)
+                      storePassword = keystoreProperties["storePassword"] as String
+                  }
+              }
+
+          """
+              android_content = signing + android_content
+
+          build_types = find_block(
+              android_content,
+              r'^\s*buildTypes\s*\{'
+          )
+
+          if not build_types:
+              android_content += """
+              buildTypes {
+                  getByName("release") {
+                      signingConfig = signingConfigs.getByName("release")
+                  }
+              }
+          """
+          else:
+              b_open, b_close = build_types
+              build_content = android_content[b_open + 1:b_close]
+
+              release = find_block(
+                  build_content,
+                  r'^\s*release\s*\{'
+              )
+
+              if not release:
+                  raise SystemExit("ERROR: Release build type not found.")
+
+              r_open, r_close = release
+              release_content = build_content[r_open + 1:r_close]
+
+              release_content = re.sub(
+                  r'(?m)^\s*signingConfig\s*=.*$',
+                  '',
+                  release_content
+              )
+
+              release_content += """
+                      signingConfig = signingConfigs.getByName("release")
+              """
+
+              build_content = (
+                  build_content[:r_open + 1]
+                  + release_content
+                  + build_content[r_close:]
+              )
+
+              android_content = (
+                  android_content[:b_open + 1]
+                  + build_content
+                  + android_content[b_close:]
+              )
+
+          source = (
+              source[:a_open + 1]
+              + android_content
+              + source[a_close:]
+          )
+
+          path.write_text(source)
+          print("Gradle release signing configured.")
+          PY
+
+      - name: Analyze Admin app
+        working-directory: admin-app
+        run: flutter analyze lib --no-pub --no-fatal-infos --no-fatal-warnings
+
+      - name: Build signed Admin APK
+        working-directory: admin-app
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          flutter build apk --release \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+      - name: Build signed Admin AAB
+        working-directory: admin-app
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          flutter build appbundle --release \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+      - name: Verify signed APK and AAB
+        working-directory: admin-app
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          AAB="build/app/outputs/bundle/release/app-release.aab"
+
+          test -s "$APK"
+          test -s "$AAB"
+
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
+
+          "$APKSIGNER" verify "$APK"
+          jarsigner -verify "$AAB"
+
+          ls -lh "$APK" "$AAB"
+
+      - name: Upload Admin APK and AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: AfroNaija-Boost-Admin-APK-and-AAB
+          path: |
+            admin-app/build/app/outputs/flutter-apk/app-release.apk
+            admin-app/build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 14
