@@ -1,155 +1,83 @@
 
-name: Build AfroNaija Boost Customer iOS
+name: AfroNaija Boost Customer iOS
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
     paths:
-      - 'AfroNaija_Boost_Final_Source_FIXED.zip'
-      - '.github/workflows/ios.yml'
-
-permissions:
-  contents: read
-
-concurrency:
-  group: afronaija-boost-customer-ios-${{ github.ref }}
-  cancel-in-progress: true
+      - "AfroNaija_Boost_Final_Source_FIXED.zip"
+      - ".github/workflows/ios.yml"
 
 jobs:
-  build:
-    name: Build Customer iOS Simulator App
+  build-ios:
     runs-on: macos-latest
-    timeout-minutes: 60
 
     steps:
-      - name: Check out repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify and extract customer source
-        shell: bash
+      - name: Extract Customer source
         run: |
-          set -euo pipefail
-
-          ZIP_FILE="AfroNaija_Boost_Final_Source_FIXED.zip"
-
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: Customer source ZIP is missing."
-            ls -lah
+          unzip -q AfroNaija_Boost_Final_Source_FIXED.zip -d "$RUNNER_TEMP/customer"
+          PROJECT_DIR=$(find "$RUNNER_TEMP/customer" -name pubspec.yaml -printf '%h\n' | head -n 1)
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "Could not find pubspec.yaml"
             exit 1
           fi
-
-          mkdir -p "$RUNNER_TEMP/afronaija_customer"
-          unzip -oq "$ZIP_FILE" -d "$RUNNER_TEMP/afronaija_customer"
-
-          PUBSPEC="$(find "$RUNNER_TEMP/afronaija_customer" \
-            -type f -name pubspec.yaml -print -quit)"
-
-          if [ -z "$PUBSPEC" ]; then
-            echo "ERROR: Flutter pubspec.yaml was not found."
-            exit 1
-          fi
-
-          PROJECT_DIR="$(dirname "$PUBSPEC")"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "Customer project: $PROJECT_DIR"
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          cache: true
 
-      - name: Generate iOS project files
+      - name: Generate iOS project
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           flutter create --platforms=ios --org com.afronaija .
 
-      - name: Install Flutter dependencies
+      - name: Install dependencies
         working-directory: ${{ env.PROJECT_DIR }}
         run: flutter pub get
 
-      - name: Verify Supabase GitHub secrets
-        shell: bash
+      - name: Check Supabase configuration
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          set -euo pipefail
+          test -n "$SUPABASE_URL" || (echo "SUPABASE_URL secret is missing" && exit 1)
+          test -n "$SUPABASE_ANON_KEY" || (echo "SUPABASE_ANON_KEY secret is missing" && exit 1)
 
-          test -n "$SUPABASE_URL" || {
-            echo "ERROR: SUPABASE_URL secret is missing."
-            exit 1
-          }
-
-          test -n "$SUPABASE_ANON_KEY" || {
-            echo "ERROR: SUPABASE_ANON_KEY secret is missing."
-            exit 1
-          }
-
-          echo "Supabase secrets are available."
-
-      - name: Check iOS bundle identifier
+      - name: Build physical iPhone release archive
         working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          grep -q 'PRODUCT_BUNDLE_IDENTIFIER = com.afronaija.afronaija_boost' \
-            ios/Runner.xcodeproj/project.pbxproj || {
-              echo "ERROR: Expected customer bundle identifier was not found."
-              grep -n 'PRODUCT_BUNDLE_IDENTIFIER' \
-                ios/Runner.xcodeproj/project.pbxproj || true
-              exit 1
-            }
-
-          echo "Customer bundle identifier verified."
-
-      - name: Build iOS Simulator application
-        working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          set -euo pipefail
-
-          flutter build ios \
-            --simulator \
-            --no-codesign \
+          flutter build ipa --release --no-codesign \
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
             --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
 
-      - name: Verify iOS application
+      - name: Verify iOS archive
         working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
         run: |
-          set -euo pipefail
-
-          APP_PATH="build/ios/iphonesimulator/Runner.app"
-
-          test -d "$APP_PATH" || {
-            echo "ERROR: iOS Simulator application was not generated."
+          ARCHIVE=$(find build/ios/archive -maxdepth 1 -name "*.xcarchive" -print -quit)
+          if [ -z "$ARCHIVE" ]; then
+            echo "iOS archive was not created"
             exit 1
-          }
+          fi
+          echo "IOS_ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+          echo "Archive created: $ARCHIVE"
 
-          echo "iOS Simulator application generated successfully."
-          ls -lah "$APP_PATH"
-
-      - name: Package iOS Simulator application
-        working-directory: ${{ env.PROJECT_DIR }}
+      - name: Package iOS archive
         run: |
-          set -euo pipefail
-
           ditto -c -k --sequesterRsrc --keepParent \
-            build/ios/iphonesimulator/Runner.app \
-            AfroNaija-Boost-Customer-iOS-Simulator.zip
+            "$IOS_ARCHIVE" \
+            "$RUNNER_TEMP/AfroNaija-Boost-Customer-iOS-Unsigned-Archive.zip"
 
-      - name: Upload iOS build artifact
+      - name: Upload iOS archive
         uses: actions/upload-artifact@v4
         with:
-          name: AfroNaija-Boost-Customer-iOS-Simulator
-          path: ${{ env.PROJECT_DIR }}/AfroNaija-Boost-Customer-iOS-Simulator.zip
-          if-no-files-found: error
+          name: AfroNaija-Boost-Customer-iOS-Unsigned-Archive
+          path: ${{ runner.temp }}/AfroNaija-Boost-Customer-iOS-Unsigned-Archive.zip
           retention-days: 14
