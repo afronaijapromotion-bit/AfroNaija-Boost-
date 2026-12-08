@@ -63,7 +63,6 @@ jobs:
           cache: true
 
       - name: Check Apple build environment
-        shell: bash
         run: |
           set -euo pipefail
           flutter --version
@@ -72,7 +71,6 @@ jobs:
 
       - name: Generate iOS project
         working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
         run: |
           set -euo pipefail
 
@@ -115,8 +113,7 @@ jobs:
               raise SystemExit("No bundle identifiers found.")
 
           project.write_text(content)
-
-          print("Updated bundle identifier settings:", count)
+          print("Updated bundle identifiers:", count)
           PY
 
       - name: Verify bundle identifiers
@@ -141,24 +138,7 @@ jobs:
 
       - name: Install Flutter dependencies
         working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          flutter pub get
-
-      - name: Verify Swift Package Manager integration
-        working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "Checking generated iOS project..."
-
-          find ios -maxdepth 3 \
-            \( -name "*.xcscheme" -o -name "Package.swift" -o -name "*.pbxproj" \) \
-            -print
-
-          echo "Flutter will resolve supported iOS packages during the build."
+        run: flutter pub get
 
       - name: Check Supabase configuration
         shell: bash
@@ -182,7 +162,6 @@ jobs:
 
       - name: Inspect Xcode project
         working-directory: ${{ env.PROJECT_DIR }}
-        shell: bash
         run: |
           set -o pipefail
 
@@ -215,7 +194,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          ARCHIVE=$(find build/ios/archive \
+          ARCHIVE=$(find "$PROJECT_DIR/build/ios/archive" \
             -maxdepth 1 \
             -name "*.xcarchive" \
             -print -quit)
@@ -225,9 +204,14 @@ jobs:
             exit 1
           fi
 
+          if [ ! -d "$ARCHIVE" ]; then
+            echo "ERROR: Archive directory does not exist: $ARCHIVE"
+            exit 1
+          fi
+
           echo "IOS_ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
 
-          echo "Archive successfully created: $ARCHIVE"
+          echo "Archive verified: $ARCHIVE"
 
       - name: Package iOS archive
         if: success()
@@ -235,9 +219,20 @@ jobs:
         run: |
           set -euo pipefail
 
+          echo "Packaging: $IOS_ARCHIVE"
+
+          if [ ! -d "$IOS_ARCHIVE" ]; then
+            echo "ERROR: Archive cannot be found."
+            exit 1
+          fi
+
           ditto -c -k --sequesterRsrc --keepParent \
             "$IOS_ARCHIVE" \
             "$RUNNER_TEMP/AfroNaija-Boost-Customer-iOS-Archive.zip"
+
+          test -f "$RUNNER_TEMP/AfroNaija-Boost-Customer-iOS-Archive.zip"
+
+          echo "Archive packaged successfully."
 
       - name: Upload Customer iOS archive
         if: success()
@@ -245,6 +240,7 @@ jobs:
         with:
           name: AfroNaija-Boost-Customer-iOS-Archive
           path: ${{ runner.temp }}/AfroNaija-Boost-Customer-iOS-Archive.zip
+          if-no-files-found: error
           retention-days: 14
 
       - name: Upload diagnostic logs
