@@ -1,0 +1,208 @@
+
+name: AfroNaija Boost Admin iOS Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'AfroNaija_Boost_Admin_App_Source_FIXED.zip'
+      - '.github/workflows/ios-admin.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Admin iOS
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Verify source and Firebase secret
+        env:
+          ADMIN_PLIST: ${{ secrets.IOS_ADMIN_GOOGLE_SERVICE_INFO_PLIST }}
+        run: |
+          set -euo pipefail
+          test -f "AfroNaija_Boost_Admin_App_Source_FIXED.zip"
+          test -n "$ADMIN_PLIST" || {
+            echo "Missing IOS_ADMIN_GOOGLE_SERVICE_INFO_PLIST"
+            exit 1
+          }
+
+      - name: Extract Admin source
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/admin"
+          unzip -q "AfroNaija_Boost_Admin_App_Source_FIXED.zip" \
+            -d "$RUNNER_TEMP/admin"
+
+          PROJECT_DIR="$RUNNER_TEMP/admin/admin-app"
+
+          test -f "$PROJECT_DIR/pubspec.yaml"
+          test -f "$PROJECT_DIR/lib/main.dart"
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate iOS platform
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          flutter create \
+            --platforms=ios \
+            --org com.afronaija \
+            --project-name afronaija_boost_admin \
+            .
+
+      - name: Configure Admin bundle ID
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          sudo gem install xcodeproj --no-document
+
+          ruby <<'RUBY'
+          require 'xcodeproj'
+
+          path = 'ios/Runner.xcodeproj'
+          project = Xcodeproj::Project.open(path)
+
+          bundle = 'com.afronaija.afronaijaboostadmin'
+
+          project.targets.each do |target|
+            target.build_configurations.each do |config|
+              if target.name == 'Runner'
+                config.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = bundle
+              elsif target.name == 'RunnerTests'
+                config.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = "#{bundle}.RunnerTests"
+              end
+
+              config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '13.0'
+            end
+          end
+
+          project.save
+          RUBY
+
+      - name: Install Admin Firebase plist
+        env:
+          ADMIN_PLIST: ${{ secrets.IOS_ADMIN_GOOGLE_SERVICE_INFO_PLIST }}
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          printf '%s' "$ADMIN_PLIST" > ios/Runner/GoogleService-Info.plist
+          plutil -lint ios/Runner/GoogleService-Info.plist
+
+          ruby <<'RUBY'
+          require 'xcodeproj'
+
+          project = Xcodeproj::Project.open('ios/Runner.xcodeproj')
+          group = project.main_group.find_subpath('Runner', true)
+
+          file = group.files.find do |item|
+            item.path == 'GoogleService-Info.plist'
+          end
+
+          file ||= group.new_file('GoogleService-Info.plist')
+
+          runner = project.targets.find { |target| target.name == 'Runner' }
+          raise 'Runner target not found' unless runner
+
+          unless runner.resources_build_phase.files_references.include?(file)
+            runner.resources_build_phase.add_file_reference(file)
+          end
+
+          project.save
+          RUBY
+
+      - name: Enable Admin iOS app icon
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          test -f assets/afronaija_boost_icon.png
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("pubspec.yaml")
+          s = p.read_text()
+
+          if not re.search(r"(?m)^  ios:\s*(true|false)\s*$", s):
+              raise SystemExit("flutter_launcher_icons iOS setting not found")
+
+          s = re.sub(
+              r"(?m)^  ios:\s*(true|false)\s*$",
+              "  ios: true",
+              s
+          )
+
+          p.write_text(s)
+          PY
+
+      - name: Install dependencies and generate icons
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          flutter pub get
+          dart run flutter_launcher_icons
+
+      - name: Build Admin iOS archive
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          test -n "$SUPABASE_URL"
+          test -n "$SUPABASE_ANON_KEY"
+
+          flutter build ipa \
+            --release \
+            --no-codesign \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+      - name: Package Admin build
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          ARCHIVE="$PROJECT_DIR/build/ios/archive/Runner.xcarchive"
+          APP="$ARCHIVE/Products/Applications/Runner.app"
+
+          test -d "$ARCHIVE"
+          test -d "$APP"
+
+          mkdir -p "$GITHUB_WORKSPACE/ios-output"
+
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$ARCHIVE" \
+            "$GITHUB_WORKSPACE/ios-output/AfroNaija_Boost_Admin.xcarchive.zip"
+
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$APP" \
+            "$GITHUB_WORKSPACE/ios-output/AfroNaija_Boost_Admin_App.zip"
+
+      - name: Upload Admin iOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AfroNaija-Boost-Admin-iOS
+          path: ios-output/
+          if-no-files-found: error
+          retention-days: 14
