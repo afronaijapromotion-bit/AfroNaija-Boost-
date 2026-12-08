@@ -2,6 +2,13 @@
 name: AfroNaija Boost Customer iOS
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "AfroNaija_Boost_Final_Source_FIXED.zip"
+      - ".github/workflows/ios.yml"
+
   workflow_dispatch:
 
 jobs:
@@ -46,7 +53,7 @@ jobs:
           test -n "$SUPABASE_URL" || exit 1
           test -n "$SUPABASE_ANON_KEY" || exit 1
 
-      - name: Build physical iPhone release archive
+      - name: Build iPhone release archive
         working-directory: ${{ env.PROJECT_DIR }}
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -70,9 +77,10 @@ jobs:
             "$ARCHIVE" \
             "$RUNNER_TEMP/AfroNaija-Boost-Customer-iOS-Archive.zip"
 
-      - name: Upload iOS archive
+      - name: Upload archive
         uses: actions/upload-artifact@v4
         with:
           name: AfroNaija-Boost-Customer-iOS-Archive
           path: ${{ runner.temp }}/AfroNaija-Boost-Customer-iOS-Archive.zip
           retention-days: 14
+          
