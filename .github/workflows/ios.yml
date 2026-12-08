@@ -5,82 +5,228 @@ on:
   push:
     branches:
       - main
+      - master
     paths:
       - "AfroNaija_Boost_Final_Source_FIXED.zip"
       - ".github/workflows/ios.yml"
-
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: afronaija-customer-ios-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-ios:
+    name: Build Customer iOS
     runs-on: macos-15-intel
+    timeout-minutes: 90
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract Customer source
+      - name: Verify and extract Customer source
+        shell: bash
         run: |
-          unzip -q AfroNaija_Boost_Final_Source_FIXED.zip -d "$RUNNER_TEMP/customer"
+          set -euo pipefail
 
-          PROJECT_DIR=$(find "$RUNNER_TEMP/customer" -name pubspec.yaml -print -quit | sed 's|/pubspec.yaml$||')
+          ZIP_FILE="AfroNaija_Boost_Final_Source_FIXED.zip"
 
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "Could not find pubspec.yaml"
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: Customer source ZIP is missing."
+            ls -lah
             exit 1
           fi
 
+          mkdir -p "$RUNNER_TEMP/afronaija_customer"
+
+          unzip -oq "$ZIP_FILE" -d "$RUNNER_TEMP/afronaija_customer"
+
+          PUBSPEC=$(find "$RUNNER_TEMP/afronaija_customer" \
+            -type f -name pubspec.yaml -print -quit)
+
+          if [ -z "$PUBSPEC" ]; then
+            echo "ERROR: pubspec.yaml was not found."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PUBSPEC")
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Customer project: $PROJECT_DIR"
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          cache: true
 
-      - name: Generate iOS project
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter create --platforms=ios --org com.afronaija .
-
-      - name: Install dependencies
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter pub get
-
-      - name: Check Supabase configuration
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+      - name: Display Apple build environment
+        shell: bash
         run: |
-          test -n "$SUPABASE_URL" || exit 1
-          test -n "$SUPABASE_ANON_KEY" || exit 1
+          set -euo pipefail
+          flutter --version
+          xcodebuild -version
+          xcodebuild -showsdks
+          pod --version
 
-      - name: Build iPhone release archive
+      - name: Generate iOS application project
         working-directory: ${{ env.PROJECT_DIR }}
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        shell: bash
         run: |
-          flutter build ipa --release --no-codesign \
-            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
-            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+          set -euo pipefail
 
-      - name: Verify archive
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          ARCHIVE=$(find build/ios/archive -maxdepth 1 -name "*.xcarchive" -print -quit)
+          flutter create \
+            --platforms=ios \
+            --org com.afronaija \
+            --project-name afronaija_boost \
+            .
 
-          if [ -z "$ARCHIVE" ]; then
-            echo "iOS archive was not created"
+          if [ ! -f ios/Runner.xcodeproj/project.pbxproj ]; then
+            echo "ERROR: Xcode project was not generated."
             exit 1
           fi
 
+          echo "iOS project generated successfully."
+
+      - name: Verify iPhone bundle identifier
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT="ios/Runner.xcodeproj/project.pbxproj"
+
+          echo "Checking generated bundle identifiers..."
+
+          grep "PRODUCT_BUNDLE_IDENTIFIER" "$PROJECT"
+
+          if ! grep -q \
+            'PRODUCT_BUNDLE_IDENTIFIER = com.afronaija.afronaija_boost;' \
+            "$PROJECT"; then
+
+            echo "ERROR: Expected Customer bundle identifier was not generated."
+            exit 1
+          fi
+
+          echo "Customer bundle identifier verified."
+
+      - name: Install Flutter and iOS dependencies
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          flutter pub get
+
+          if [ -f ios/Podfile ]; then
+            cd ios
+            pod install --repo-update
+            cd ..
+          fi
+
+      - name: Check Supabase configuration
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$SUPABASE_URL" ]; then
+            echo "ERROR: SUPABASE_URL secret is missing."
+            exit 1
+          fi
+
+          if [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "ERROR: SUPABASE_ANON_KEY secret is missing."
+            exit 1
+          fi
+
+          echo "Supabase configuration is available."
+
+      - name: Inspect Xcode project and schemes
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          xcodebuild \
+            -list \
+            -project ios/Runner.xcodeproj \
+            2>&1 | tee "$RUNNER_TEMP/xcode-project-check.log"
+
+      - name: Build physical iPhone release archive
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -o pipefail
+
+          flutter build ipa \
+            --release \
+            --no-codesign \
+            -v \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \
+            2>&1 | tee "$RUNNER_TEMP/ios-build.log"
+
+      - name: Verify iOS release archive
+        if: success()
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ARCHIVE=$(find build/ios/archive \
+            -maxdepth 1 \
+            -name "*.xcarchive" \
+            -print -quit)
+
+          if [ -z "$ARCHIVE" ]; then
+            echo "ERROR: No iOS archive was generated."
+            exit 1
+          fi
+
+          echo "IOS_ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+
+          echo "iOS archive created:"
+          echo "$ARCHIVE"
+
+      - name: Package iOS release archive
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+
           ditto -c -k --sequesterRsrc --keepParent \
-            "$ARCHIVE" \
+            "$IOS_ARCHIVE" \
             "$RUNNER_TEMP/AfroNaija-Boost-Customer-iOS-Archive.zip"
 
-      - name: Upload archive
+          ls -lh "$RUNNER_TEMP/AfroNaija-Boost-Customer-iOS-Archive.zip"
+
+      - name: Upload Customer iOS archive
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: AfroNaija-Boost-Customer-iOS-Archive
           path: ${{ runner.temp }}/AfroNaija-Boost-Customer-iOS-Archive.zip
+          if-no-files-found: error
           retention-days: 14
-          
+
+      - name: Upload diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AfroNaija-Boost-Customer-iOS-Diagnostics
+          path: |
+            ${{ runner.temp }}/ios-build.log
+            ${{ runner.temp }}/xcode-project-check.log
+          if-no-files-found: ignore
+          retention-days: 14
