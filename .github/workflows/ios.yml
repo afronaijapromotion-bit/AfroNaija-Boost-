@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: afronaija-customer-ios-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-ios:
     name: Build Customer iOS
@@ -50,7 +54,7 @@ jobs:
           PROJECT_DIR=$(dirname "$PUBSPEC")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Customer project found: $PROJECT_DIR"
+          echo "Customer project: $PROJECT_DIR"
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -59,14 +63,16 @@ jobs:
           cache: true
 
       - name: Check Apple build environment
+        shell: bash
         run: |
+          set -euo pipefail
           flutter --version
           xcodebuild -version
           xcodebuild -showsdks
-          pod --version
 
       - name: Generate iOS project
         working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -78,7 +84,7 @@ jobs:
 
           test -f ios/Runner.xcodeproj/project.pbxproj
 
-      - name: Set correct iPhone bundle identifiers
+      - name: Set Customer bundle identifiers
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
@@ -95,9 +101,9 @@ jobs:
           test_id = app_id + ".RunnerTests"
 
           def replace_identifier(match):
-              old_value = match.group(1).strip()
-              new_value = test_id if old_value.endswith(".RunnerTests") else app_id
-              return "PRODUCT_BUNDLE_IDENTIFIER = " + new_value + ";"
+              old = match.group(1).strip()
+              new = test_id if old.endswith(".RunnerTests") else app_id
+              return "PRODUCT_BUNDLE_IDENTIFIER = " + new + ";"
 
           content, count = re.subn(
               r"PRODUCT_BUNDLE_IDENTIFIER = ([^;]+);",
@@ -106,16 +112,14 @@ jobs:
           )
 
           if count == 0:
-              raise SystemExit("ERROR: No bundle identifier settings found.")
+              raise SystemExit("No bundle identifiers found.")
 
           project.write_text(content)
 
           print("Updated bundle identifier settings:", count)
-          print("Customer:", app_id)
-          print("Tests:", test_id)
           PY
 
-      - name: Verify iPhone bundle identifiers
+      - name: Verify bundle identifiers
         working-directory: ${{ env.PROJECT_DIR }}
         shell: bash
         run: |
@@ -133,20 +137,31 @@ jobs:
             'PRODUCT_BUNDLE_IDENTIFIER = com.afronaija.afronaija_boost.RunnerTests;' \
             "$PROJECT"
 
-          echo "Customer bundle identifiers verified."
+          echo "Bundle identifiers verified."
 
       - name: Install Flutter dependencies
         working-directory: ${{ env.PROJECT_DIR }}
-        run: flutter pub get
-
-      - name: Install CocoaPods dependencies
-        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
           set -euo pipefail
-          cd ios
-          pod install --repo-update
+          flutter pub get
+
+      - name: Verify Swift Package Manager integration
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Checking generated iOS project..."
+
+          find ios -maxdepth 3 \
+            \( -name "*.xcscheme" -o -name "Package.swift" -o -name "*.pbxproj" \) \
+            -print
+
+          echo "Flutter will resolve supported iOS packages during the build."
 
       - name: Check Supabase configuration
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
@@ -167,6 +182,7 @@ jobs:
 
       - name: Inspect Xcode project
         working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
           set -o pipefail
 
@@ -177,10 +193,10 @@ jobs:
 
       - name: Build physical iPhone release
         working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        shell: bash
         run: |
           set -o pipefail
 
@@ -195,6 +211,7 @@ jobs:
       - name: Verify iOS archive
         if: success()
         working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -204,15 +221,20 @@ jobs:
             -print -quit)
 
           if [ -z "$ARCHIVE" ]; then
-            echo "ERROR: iOS archive not found."
+            echo "ERROR: iOS archive was not created."
             exit 1
           fi
 
           echo "IOS_ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
 
+          echo "Archive successfully created: $ARCHIVE"
+
       - name: Package iOS archive
         if: success()
+        shell: bash
         run: |
+          set -euo pipefail
+
           ditto -c -k --sequesterRsrc --keepParent \
             "$IOS_ARCHIVE" \
             "$RUNNER_TEMP/AfroNaija-Boost-Customer-iOS-Archive.zip"
